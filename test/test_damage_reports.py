@@ -128,7 +128,7 @@ async def test_free_device_can_be_reported_too(db_session, warehouse, wyslane):
 async def test_mail_goes_to_the_all_group_only(db_session, warehouse, wyslane):
     await _create(db_session, warehouse["held"].id)
 
-    adresaci = sorted(m["to"].lower() for m in wyslane)
+    adresaci = sorted(a.lower() for m in wyslane for a in m["to"])
     assert adresaci == ["drugi@example.com", "szef@example.com"]
     assert "stock@example.com" not in adresaci
 
@@ -139,7 +139,20 @@ async def test_the_same_address_gets_one_letter(db_session, warehouse, wyslane):
 
     assert result["recipients"] == 2
     assert result["sent"] == 2
-    assert len(wyslane) == 2
+    assert len({a.lower() for m in wyslane for a in m["to"]}) == 2
+
+
+async def test_protokol_idzie_jednym_listem(db_session, warehouse, wyslane):
+    """Jeden list do wszystkich zamiast kopii na osobę.
+
+    Kopia na osobę zjadała dzienny limit u dostawcy tyle razy, ilu było
+    kierowników — przy większej rozsyłce Gmail obcinał ją w połowie i część
+    ludzi nie dostawała nic.
+    """
+    await _create(db_session, warehouse["held"].id)
+
+    assert len(wyslane) == 1
+    assert len(wyslane[0]["to"]) == 2
 
 
 async def test_letter_carries_the_whole_protocol(db_session, warehouse, wyslane):

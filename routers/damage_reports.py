@@ -22,7 +22,7 @@ from db.session import get_db
 from models.db_damage_report import DamageReportDB
 from models.db_department_manager import DepartmentManagerDB
 from models.db_device import DeviceDB
-from routers.email_agent import DEVICE_TYPE_PL, send_email_sync
+from routers.email_agent import DEVICE_TYPE_PL, send_email_sync, unikalne_adresy
 
 logger = logging.getLogger(__name__)
 
@@ -163,20 +163,25 @@ async def create_damage_report(
     subject, message = _message(report)
     recipients = await _all_group_emails(db)
 
+    # Jeden list do wszystkich, nie kopia na osobę: dzienny limit u dostawcy
+    # liczy się po wiadomościach, a protokół to zawsze ta sama treść.
+    odbiorcy = unikalne_adresy(recipients)
     sent = 0
     errors = 0
-    for email in recipients:
+    if odbiorcy:
         try:
-            await asyncio.to_thread(send_email_sync, email, subject, message)
-            sent += 1
-            logger.info("Damage report %s mailed to %s", report.id, email)
+            await asyncio.to_thread(send_email_sync, odbiorcy, subject, message)
+            sent = len(odbiorcy)
+            logger.info("Damage report %s mailed to %d: %s",
+                        report.id, len(odbiorcy), ", ".join(odbiorcy))
         except Exception as exc:
-            errors += 1
-            logger.error("Damage report %s mail FAILED to %s: %s", report.id, email, exc)
+            errors = len(odbiorcy)
+            logger.error("Damage report %s mail FAILED to %s: %s",
+                         report.id, ", ".join(odbiorcy), exc)
 
     return {
         "report": _row(report),
-        "recipients": len(recipients),
+        "recipients": len(odbiorcy),
         "sent": sent,
         "errors": errors,
     }
