@@ -298,3 +298,97 @@ async def test_list_idzie_jako_multipart_gdy_jest_html(monkeypatch):
 
     ea.send_email_sync("a@example.com", "temat", "czysty")
     assert "multipart" not in wyslane["raw"]
+
+
+# ---------------------------------------------------------------------------
+# Jeden list na dział zamiast kopii na osobę
+# ---------------------------------------------------------------------------
+async def _kierownicy(db, dzial, *adresy):
+    from models.db_department_manager import DepartmentManagerDB
+
+    db.add_all([DepartmentManagerDB(department=dzial, email=a) for a in adresy])
+    await db.commit()
+
+
+async def test_dzial_dostaje_jeden_list_z_wszystkimi_adresami(
+    db_session, zalegle, przechwycone
+):
+    """Trzech kierowników działu = jeden list, nie trzy kopie.
+
+    Kopia na osobę zjadała dzienny limit u dostawcy tyle razy, ilu było
+    odbiorców: przy kilku działach Gmail przerywał rozsyłkę w połowie
+    („daily user sending limit exceeded") i reszta nie dostawała nic.
+    """
+    from routers.email_agent import run_email_notifications
+
+    await _kierownicy(db_session, "STOCK", "a@example.com", "b@example.com",
+                      "c@example.com")
+
+    wynik = await run_email_notifications(db_session)
+
+    stockowe = [m for m in przechwycone if m["subject"].endswith("STOCK")]
+    assert len(stockowe) == 1
+    assert sorted(stockowe[0]["to"]) == ["a@example.com", "b@example.com",
+                                         "c@example.com"]
+    # Listów tyle, co działów (+ zbiorczy), a nie tyle, co adresów.
+    assert wynik["messages"] == len(przechwycone)
+    assert wynik["sent"] > wynik["messages"]
+
+
+async def test_ten_sam_adres_dwa_razy_to_jeden_odbiorca(
+    db_session, zalegle, przechwycone
+):
+    """Duplikat w „Kierownicy działów" dawał dwie identyczne kopie."""
+    from routers.email_agent import run_email_notifications
+
+    await _kierownicy(db_session, "STOCK", "a@example.com", "A@Example.com")
+
+    await run_email_notifications(db_session)
+
+    stockowe = [m for m in przechwycone if m["subject"].endswith("STOCK")]
+    assert len(stockowe) == 1
+    assert stockowe[0]["to"] == ["a@example.com"]
+
+
+async def test_bledna_wysylka_liczy_wszystkich_odbiorcow(
+    db_session, zalegle, monkeypatch
+):
+    """Jeden list = jedna próba, ale bez listu zostaje cały dział."""
+    import routers.email_agent as ea
+
+    def padnij(*a, **k):
+        raise RuntimeError("550 daily limit")
+
+    monkeypatch.setattr(ea, "send_email_sync", padnij)
+    await _kierownicy(db_session, "STOCK", "a@example.com", "b@example.com")
+
+    wynik = await ea.run_email_notifications(db_session)
+
+    assert wynik["messages"] == 0
+    assert wynik["sent"] == 0
+    assert wynik["errors"] >= 2
+
+
+async def test_wielu_odbiorcow_w_naglowku_i_w_kopercie(monkeypatch):
+    """Adresy idą i do nagłówka „Do", i do samej koperty SMTP."""
+    import routers.email_agent as ea
+
+    wyslane = {}
+
+    class FakeSMTP:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def starttls(self): pass
+        def login(self, *a): pass
+        def sendmail(self, nadawca, odbiorcy, tresc):
+            wyslane["odbiorcy"] = odbiorcy
+            wyslane["raw"] = tresc
+
+    monkeypatch.setattr(ea.smtplib, "SMTP", FakeSMTP)
+
+    ea.send_email_sync(["a@example.com", " b@example.com ", "A@EXAMPLE.COM"],
+                       "temat", "tresc")
+
+    assert wyslane["odbiorcy"] == ["a@example.com", "b@example.com"]
+    assert "To: a@example.com, b@example.com" in wyslane["raw"]

@@ -34,14 +34,42 @@ SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
 SMTP_FROM = os.getenv("SMTP_FROM")
 
 
-def send_email_sync(to_email: str, subject: str, message: str,
+def unikalne_adresy(adresy) -> list[str]:
+    """Jeden adres = jeden odbiorca, bez względu na wielkość liter.
+
+    W „Kierownicy działów" ten sam mail bywa wpisany dwa razy (raz z działem,
+    raz bez, albo zwyczajnie dwa wiersze). Przy liście na osobę znaczyło to
+    dwie identyczne kopie u tego samego człowieka i dwa razy większy rachunek
+    za dzienny limit.
+    """
+    if isinstance(adresy, str):
+        adresy = [adresy]
+
+    czyste: dict[str, str] = {}
+    for adres in adresy:
+        adres = (adres or "").strip()
+        if adres:
+            czyste.setdefault(adres.lower(), adres)
+    return list(czyste.values())
+
+
+def send_email_sync(to_email: str | list[str], subject: str, message: str,
                     html: str | None = None):
     """Синхронна відправка одного листа (викликати через asyncio.to_thread).
+
+    Odbiorców może być wielu — wtedy idzie jeden list z nimi wszystkimi w polu
+    „Do", a nie kopia dla każdego. Gmail liczy dzienny limit po wiadomościach,
+    więc kopia na osobę wyczerpywała go kilka razy szybciej: przy większej
+    rozsyłce kończyło się na 550 5.4.5 i część kierowników nie dostawała nic.
 
     Gdy jest wersja HTML, list idzie jako multipart/alternative: klient pokaże
     HTML, a czysty tekst zostaje dla tych, które HTML-a nie pokazują. Bez tej
     pary nie da się niczego pogrubić — czysty tekst pogrubienia nie zna.
     """
+    odbiorcy = unikalne_adresy(to_email)
+    if not odbiorcy:
+        raise ValueError("Brak odbiorców listu")
+
     if html:
         msg = MIMEMultipart("alternative")
         msg.attach(MIMEText(message, "plain", "utf-8"))
@@ -52,12 +80,12 @@ def send_email_sync(to_email: str, subject: str, message: str,
 
     msg["Subject"] = subject
     msg["From"] = SMTP_FROM
-    msg["To"] = to_email
+    msg["To"] = ", ".join(odbiorcy)
 
     with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as server:
         server.starttls()
         server.login(SMTP_USER, SMTP_PASSWORD)
-        server.sendmail(SMTP_FROM, [to_email], msg.as_string())
+        server.sendmail(SMTP_FROM, odbiorcy, msg.as_string())
 
 
 def _lista_html(wiersze: list[str]) -> str:
@@ -249,29 +277,40 @@ async def run_email_notifications(db: AsyncSession) -> dict:
             "html": combined_html,
         })
 
-    # 🔹 Фактична відправка кожної підготовленої notification
+    # 🔹 Фактична відправка: ОДИН лист на notification, усі адреси в ньому.
+    # Раніше тут був лист на кожного отримувача — три відділи означали два
+    # десятки повідомлень, і Gmail обривав розсилку на середині («daily user
+    # sending limit exceeded»), лишаючи частину керівників без листа.
     sent = 0
     errors = 0
+    wiadomosci = 0
     for n in notifications:
-        for email in n["emails"]:
-            try:
-                await asyncio.to_thread(
-                    send_email_sync, email, n["subject"], n["message"], n.get("html")
-                )
-                sent += 1
-                logger.info("Return-alert email sent to %s (%s)", email, n["subject"])
-            except Exception as exc:
-                errors += 1
-                logger.error("Email send FAILED to %s: %s", email, exc)
+        odbiorcy = unikalne_adresy(n["emails"])
+        if not odbiorcy:
+            continue
+        try:
+            await asyncio.to_thread(
+                send_email_sync, odbiorcy, n["subject"], n["message"], n.get("html")
+            )
+            wiadomosci += 1
+            sent += len(odbiorcy)
+            logger.info("Return-alert email sent (%s) to %d: %s",
+                        n["subject"], len(odbiorcy), ", ".join(odbiorcy))
+        except Exception as exc:
+            errors += len(odbiorcy)
+            logger.error("Email send FAILED (%s) to %s: %s",
+                         n["subject"], ", ".join(odbiorcy), exc)
 
     logger.info(
-        "send-email done: notifications=%d sent=%d errors=%d",
-        len(notifications), sent, errors
+        "send-email done: notifications=%d messages=%d sent=%d errors=%d",
+        len(notifications), wiadomosci, sent, errors
     )
 
     return {
         "status": "sent",
         "notifications": len(notifications),
+        # messages — ile listów poszło naprawdę, sent — ilu ludzi dostało.
+        "messages": wiadomosci,
         "sent": sent,
         "errors": errors,
     }
