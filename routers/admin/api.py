@@ -1332,7 +1332,15 @@ async def get_department_managers(
     db: AsyncSession = Depends(get_db),
     user=Depends(require_admin)
 ):
-    stmt = select(DepartmentManagerDB)
+    # Kolejność: najpierw site, potem adres — bez tego lista szła tak, jak
+    # wiersze leżą w bazie, czyli w kolejności dodawania. Przy kilkudziesięciu
+    # adresach nie dało się sprawdzić, kto jest w którym dziale, ani zauważyć
+    # duplikatu. lower() dlatego, że adresy bywają pisane różną wielkością
+    # liter i inaczej "Adam.Scieszko" lądowałby daleko od "ascieszko".
+    stmt = select(DepartmentManagerDB).order_by(
+        func.lower(DepartmentManagerDB.department),
+        func.lower(DepartmentManagerDB.email),
+    )
     if q:
         stmt = stmt.where(DepartmentManagerDB.department.ilike(f"%{q}%"))
     result = await db.execute(stmt)
