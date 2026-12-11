@@ -1,8 +1,12 @@
 import json
+import logging
+
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends
 from managers.connection_manager import ConnectionManager
 from managers.device_manager import DeviceManager
 from managers import session_log
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -158,6 +162,7 @@ async def esp_device_websocket(
     devices: DeviceManager = Depends(get_devices),
 ):
     import asyncio
+    import time
     from datetime import datetime
     from routers.api import process_rfid
     from db.session import async_session
@@ -167,6 +172,16 @@ async def esp_device_websocket(
     # Позначаємо пристрій онлайн і оновлюємо список у браузерних моніторах
     devices.register_device(device_id)
     await manager.broadcast_device_list()
+
+    # Діагностика розривів. Досі в лозі лишався тільки факт підключення, тож на
+    # скаргу «читач відпадає» не було чим відповісти: ні скільки тривала сесія,
+    # ні з чиєї ініціативи вона закрилась. Адреса клієнта показує, чи прийшло
+    # зʼєднання через тунель (127.0.0.1), чи напряму з локальної мережі.
+    sesja_start = time.monotonic()
+    klient = f"{websocket.client.host}:{websocket.client.port}" if websocket.client else "?"
+    ramek = 0
+    powod = "unknown"
+    logger.info("Device %s WS connected from %s", device_id, klient)
 
     # Keepalive: поки WS живий (живлення+інтернет) — тримаємо last_seen свіжим,
     # щоб cleanup_offline_devices не зняв девайс офлайн за простій.
@@ -197,6 +212,7 @@ async def esp_device_websocket(
 
             # Кожне повідомлення — своя короткоживуча DB-сесія.
             # event_suffix="_v2" → події йдуть у новий монітор /monitor2.
+            ramek += 1
             async with async_session() as db:
                 result = await process_rfid(
                     device_id, data, devices, manager, db, event_suffix="_v2"
@@ -213,9 +229,20 @@ async def esp_device_websocket(
                 }
             )
 
-    except WebSocketDisconnect:
-        pass
+    except WebSocketDisconnect as rozlaczenie:
+        # Kod zamkniecia mowi, kto zerwal: 1000/1001 to czyste pozegnanie,
+        # 1006 - zerwanie bez ramki zamykajacej (zanik sieci, tunel, zasilanie).
+        powod = f"close code={rozlaczenie.code}"
+    except Exception as blad:
+        powod = f"{type(blad).__name__}: {blad}"
+        raise
+    else:
+        powod = "loop ended"
     finally:
+        logger.info(
+            "Device %s WS closed after %.0fs, frames=%d (%s)",
+            device_id, time.monotonic() - sesja_start, ramek, powod,
+        )
         ka_task.cancel()
         device = devices.get_device(device_id)
         if device:
