@@ -3,10 +3,56 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}ESP32 Live Monitor{% endblock %}</title>
+    <title>{% if instance_label %}[{{ instance_label }}] {% endif %}{% block title %}ESP32 Live Monitor{% endblock %}</title>
     {% block styles %}{% endblock %}
+    {% if instance_label %}
+    {# Pasek instancji testowej. Styl siedzi tutaj, a nie w admin.css, bo
+       ekran logowania i monitor tamtego arkusza nie wczytują — a to wlasnie
+       tam najlatwiej pomylic kopie z produkcja. #}
+    <style>
+        .instance-banner {
+            position: sticky;
+            top: 0;
+            z-index: 9999;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 10px;
+            box-sizing: border-box;
+            width: 100%;
+            /* Bez ujemnych marginesow i sztuczek z 100vw: body ma raz padding
+               24px (monitor.css), raz goly margines przegladarki, a kazda
+               proba wyjscia poza nie konczy sie paskiem przewijania w bok. */
+            padding: 8px 14px;
+            margin: 0 0 16px;
+            border-radius: 6px;
+            background: repeating-linear-gradient(
+                135deg, #f59e0b, #f59e0b 18px, #d97706 18px, #d97706 36px);
+            color: #1f2937;
+            font: 700 13px/1.3 system-ui, sans-serif;
+            letter-spacing: .06em;
+            text-transform: uppercase;
+            text-align: center;
+            box-shadow: 0 2px 10px rgba(0, 0, 0, .35);
+        }
+        .instance-banner__tag {
+            padding: 2px 9px;
+            border-radius: 4px;
+            background: #1f2937;
+            color: #fbbf24;
+        }
+        .instance-banner__text { font-weight: 600; letter-spacing: .02em; }
+    </style>
+    {% endif %}
 </head>
 <body>
+
+{% if instance_label %}
+<div class="instance-banner">
+    <span class="instance-banner__tag">{{ instance_label }}</span>
+    <span class="instance-banner__text">kopia testowa — dane są odbiciem produkcji, zmiany zostają tutaj</span>
+</div>
+{% endif %}
 
 <header style="display:flex; justify-content:flex-end; margin-bottom:20px; gap:10px;">
     <!-- стара кнопка монітора прихована; використовується Monitor V2

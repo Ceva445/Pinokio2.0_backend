@@ -1,4 +1,5 @@
 """Конфігурація додатку"""
+import os
 from pathlib import Path
 from dotenv import load_dotenv
 from fastapi.templating import Jinja2Templates
@@ -19,6 +20,13 @@ FIRMWARE_DIR.mkdir(parents=True, exist_ok=True)
 
 TEMPLATES_DIR = BASE_DIR / "app" / "templates"
 templates = Jinja2Templates(directory=TEMPLATES_DIR)
+
+# Nazwa instancji na pasku u góry każdej strony. Pusta (produkcja) = paska nie
+# ma w ogóle. Kopia testowa wygląda dokładnie tak samo jak produkcja i ma te
+# same loginy, więc bez tego nie da się na pierwszy rzut oka poznać, gdzie się
+# jest — a wpisy robione "na próbę" trafiałyby do prawdziwej bazy.
+INSTANCE_LABEL = (os.getenv("INSTANCE_LABEL") or "").strip()
+templates.env.globals["instance_label"] = INSTANCE_LABEL
 
 # Налаштування логування
 LOG_CONFIG = {
