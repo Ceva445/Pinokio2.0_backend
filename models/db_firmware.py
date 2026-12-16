@@ -29,6 +29,18 @@ class FirmwareDB(Base):
 
     is_active: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
+    # --- Керування роздачею (OTA rollout) ---------------------------------
+    # Активна прошивка ще не означає, що її роздають. Заливка 1.0.9 15.12
+    # ввечері пішла одразу на всі читачі й наступного ранку зірвала зміну:
+    # мегабайт по цеховому каналу блокує читач на хвилини. Тому роздача тепер
+    # вмикається окремо і свідомо.
+    rollout_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    # Кому роздаємо. Порожньо — нікому (щойно залита версія лежить і чекає).
+    # "*" — усім, зокрема старим платам, які ще не вміють називати себе.
+    # Інакше — перелік DEVICE_ID через кому: "E-1,E-2".
+    rollout_devices: Mapped[str] = mapped_column(String(1024), default="", nullable=False)
+
     uploaded_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
     uploaded_at: Mapped[datetime] = mapped_column(
         default=lambda: datetime.now(timezone.utc).replace(tzinfo=None)
@@ -43,6 +55,8 @@ class FirmwareDB(Base):
             "content_type": self.content_type,
             "sha256": self.sha256,
             "is_active": self.is_active,
+            "rollout_enabled": self.rollout_enabled,
+            "rollout_devices": self.rollout_devices or "",
             "uploaded_by": self.uploaded_by,
             "uploaded_at": self.uploaded_at.isoformat() if self.uploaded_at else None,
         }

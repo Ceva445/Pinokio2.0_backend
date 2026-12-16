@@ -6,6 +6,11 @@
 Сам файл читається/стрімиться лише коли реально треба віддати оновлення.
 
 Кеш інвалідується при заливці/активації/видаленні.
+
+Активна прошивка — це ще НЕ та, яку роздають. Роздача вмикається окремо
+(`rollout_enabled`) і може бути звужена до переліку читачів (`rollout_devices`).
+Причина конкретна: заливка 1.0.9 пішла одразу на всі плати й наступного ранку
+зірвала зміну — мегабайт по цеховому каналу блокує читач на хвилини.
 """
 import logging
 import hashlib
@@ -21,6 +26,35 @@ from models.db_firmware import FirmwareDB
 from config import FIRMWARE_DIR
 
 logger = logging.getLogger(__name__)
+
+
+# Значення, яким у rollout_devices позначають «роздавати всім». Потрібне
+# окремо від порожнього рядка: порожньо означає «нікому, поки не вкажу»,
+# і саме це страхує від випадкової роздачі одразу після заливки.
+ROLLOUT_ALL = "*"
+
+
+def parse_rollout_devices(raw: Optional[str]) -> list[str]:
+    """Рядок з адмінки → список DEVICE_ID. Порожні елементи відкидаємо."""
+    if not raw:
+        return []
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def normalize_rollout_devices(raw: Optional[str]) -> str:
+    """Звести введене адміном до канонічного вигляду: "e-1,, E-2 " → "e-1,E-2".
+
+    Регістр лишаємо як ввели — DEVICE_ID задає картка SD, і вгадувати за людину
+    ми не маємо права; натомість ЗІСТАВЛЯЄМО без урахування регістру.
+    """
+    parts = parse_rollout_devices(raw)
+    if ROLLOUT_ALL in parts:
+        return ROLLOUT_ALL
+    seen: list[str] = []
+    for part in parts:
+        if part.lower() not in {p.lower() for p in seen}:
+            seen.append(part)
+    return ",".join(seen)
 
 
 class FirmwareManager:
@@ -63,6 +97,72 @@ class FirmwareManager:
             logger.error("Firmware file missing on disk: %s", path)
             return None
         return {**meta, "path": path}
+
+    # ---------- РОЗДАЧА ----------
+
+    async def resolve_target(
+        self, db: AsyncSession, device_id: Optional[str]
+    ) -> tuple[Optional[Dict[str, Any]], str]:
+        """Чи має цей читач отримати активну прошивку.
+
+        Повертає (метадані або None, причина). Причина йде в лог: саме її
+        бракувало, коли треба було зрозуміти, хто і чому качав образ — до цього
+        в журналі був лише docker-шлюз 172.18.0.1, однаковий для всіх плат.
+        """
+        meta = await self.get_active_meta(db)
+        if not meta:
+            return None, "brak aktywnej wersji"
+
+        if not meta.get("rollout_enabled"):
+            return None, "rozdawanie wylaczone"
+
+        allowed = parse_rollout_devices(meta.get("rollout_devices"))
+        if not allowed:
+            return None, "lista odbiorcow pusta"
+        if ROLLOUT_ALL in allowed:
+            return meta, "rozdawanie wlaczone dla wszystkich"
+
+        if not device_id:
+            # Плата не назвалася (стара прошивка). Адресного списку для неї
+            # застосувати нема до чого, тож не віддаємо: інакше вузький rollout
+            # просочувався б на всі безіменні читачі.
+            return None, "urzadzenie nie podalo DEVICE_ID, a lista jest adresowa"
+
+        if device_id.lower() in {dev.lower() for dev in allowed}:
+            return meta, "urzadzenie na liscie"
+        return None, "urzadzenia nie ma na liscie"
+
+    async def set_rollout(
+        self,
+        db: AsyncSession,
+        firmware_id: int,
+        *,
+        enabled: bool,
+        devices: Optional[str],
+    ) -> Optional[Dict[str, Any]]:
+        """Увімкнути/вимкнути роздачу версії та задати перелік отримувачів."""
+        async with self._lock:
+            fw = await db.get(FirmwareDB, firmware_id)
+            if not fw:
+                return None
+
+            fw.rollout_enabled = bool(enabled)
+            fw.rollout_devices = normalize_rollout_devices(devices)
+            await db.commit()
+            await db.refresh(fw)
+
+            # Кеш тримає саме ці поля, тож без інвалідації видача лишилася б на
+            # старому рішенні до перезапуску контейнера.
+            if fw.is_active:
+                self._cache_meta = self._meta_with_path(fw)
+
+            logger.info(
+                "Firmware v%s rollout: %s -> %s",
+                fw.version,
+                "ON" if fw.rollout_enabled else "OFF",
+                fw.rollout_devices or "(nikomu)",
+            )
+            return self._meta_with_path(fw)
 
     # ---------- ЗАПИС ----------
 
