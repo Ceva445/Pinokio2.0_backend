@@ -28,6 +28,12 @@ class Device:
         self.connected_at: Optional[datetime] = None
         self.last_seen: Optional[datetime] = None
         self.is_online: bool = False
+        # Зʼєднання, якому цей пристрій належить ЗАРАЗ. Плата перепідключається
+        # за 3 с, а сервер помічає смерть старого сокета аж за 60 (ping-timeout),
+        # тож обидва якийсь час живуть поруч. Без цієї позначки хендлер старого
+        # зʼєднання, прокинувшись, гасив статус, який щойно підняло нове, — і
+        # монітор показував 🔴 на платі, що справно працює.
+        self.connection: Any = None
         
     def update_data(self, data: Dict[str, Any]) -> None:
         """Оновити дані пристрою"""
@@ -41,6 +47,7 @@ class Device:
     def mark_offline(self) -> None:
         """Позначити пристрій як офлайн"""
         self.is_online = False
+        self.connection = None
         
     def to_dict(self) -> Dict[str, Any]:
         """Перетворити пристрій у словник"""

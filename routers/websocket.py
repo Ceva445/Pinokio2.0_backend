@@ -154,6 +154,11 @@ async def websocket_endpoint(
 # назад ack {"type":"ack","status":...,"message":...,"code":...} для beep-фідбека.
 # ==========================================================================
 
+# Як часто живий сокет підтверджує, що плата на звʼязку. Винесено в константу,
+# щоб тест не чекав реальної хвилини.
+WS_KEEPALIVE_SECONDS = 60
+
+
 @router.websocket("/ws/device/{device_id}")
 async def esp_device_websocket(
     websocket: WebSocket,
@@ -169,8 +174,25 @@ async def esp_device_websocket(
 
     await websocket.accept()
 
-    # Позначаємо пристрій онлайн і оновлюємо список у браузерних моніторах
-    devices.register_device(device_id)
+    # Попереднє зʼєднання тієї самої плати ще може бути живим: читач
+    # перепідключається за три секунди, а сервер помічає мертвий сокет аж за
+    # шістдесят (ws-ping-timeout). Закриваємо старе одразу — інакше воно просто
+    # доживає хвилину, тримаючи зайвий хендлер і зайвий keepalive.
+    poprzednie = devices.get_device(device_id)
+    stare_gniazdo = poprzednie.connection if poprzednie else None
+
+    # Позначаємо пристрій онлайн і оновлюємо список у браузерних моніторах.
+    # Власником стає ЦЕ зʼєднання: далі тільки воно має право гасити статус.
+    devices.register_device(device_id, connection=websocket)
+
+    if stare_gniazdo is not None and stare_gniazdo is not websocket:
+        try:
+            await stare_gniazdo.close(code=1012)   # 1012 = Service Restart
+            logger.info("Device %s: zamknieto poprzednie gniazdo", device_id)
+        except Exception:
+            # Старий сокет міг уже впасти — тоді закривати нема чого.
+            pass
+
     await manager.broadcast_device_list()
 
     # Діагностика розривів. Досі в лозі лишався тільки факт підключення, тож на
@@ -185,14 +207,25 @@ async def esp_device_websocket(
 
     # Keepalive: поки WS живий (живлення+інтернет) — тримаємо last_seen свіжим,
     # щоб cleanup_offline_devices не зняв девайс офлайн за простій.
+    #
+    # Заразом це страхувальна сітка для статусу. Раніше keepalive мовчки
+    # піднімав is_online, нікому про це не кажучи: на сервері стан був уже
+    # правильний, а в браузері лишалося 🔴 до наступної випадкової події або до
+    # F5. Тепер зміна статусу завжди доїжджає до моніторів.
     async def _keepalive():
         try:
             while True:
-                await asyncio.sleep(60)
+                await asyncio.sleep(WS_KEEPALIVE_SECONDS)
+                if not devices.owns_connection(device_id, websocket):
+                    return   # плату перехопило свіжіше зʼєднання — це вже не наша справа
                 dev = devices.get_device(device_id)
-                if dev:
-                    dev.last_seen = datetime.now()
+                if not dev:
+                    return
+                dev.last_seen = datetime.now()
+                if not dev.is_online:
                     dev.is_online = True
+                    logger.info("Device %s: status wrocil na online", device_id)
+                    await manager.broadcast_device_list()
         except asyncio.CancelledError:
             pass
 
@@ -244,7 +277,17 @@ async def esp_device_websocket(
             device_id, time.monotonic() - sesja_start, ramek, powod,
         )
         ka_task.cancel()
-        device = devices.get_device(device_id)
-        if device:
-            device.mark_offline()
-        await manager.broadcast_device_list()
+        # Гасимо статус ТІЛЬКИ якщо плата досі наша. Інакше ми — старе
+        # зʼєднання, що доживало свою хвилину, а читач уже кілька секунд як
+        # працює через нове: затерти йому статус означало б показати 🔴 на
+        # справній платі й лишити це висіти до наступного оновлення сторінки.
+        if devices.owns_connection(device_id, websocket):
+            device = devices.get_device(device_id)
+            if device:
+                device.mark_offline()
+            await manager.broadcast_device_list()
+        else:
+            logger.info(
+                "Device %s: stare gniazdo zamkniete, status zostaje (plytka ma nowe)",
+                device_id,
+            )

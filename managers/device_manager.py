@@ -19,7 +19,9 @@ class DeviceManager:
         self.timeout_minutes = timeout_minutes
         logger.info(f"Device timeout updated to {timeout_minutes} minutes")
         
-    def register_device(self, device_id: str, name: Optional[str] = None) -> Device:
+    def register_device(
+        self, device_id: str, name: Optional[str] = None, connection: Any = None
+    ) -> Device:
         """Зареєструвати пристрій і вважати його онлайн — він щойно підʼєднався.
 
         Device() народжується з is_online=False, і раніше новий рядок так і
@@ -28,6 +30,10 @@ class DeviceManager:
         менеджер не міг увійти — «Wybrane urządzenie jest niedostępne». Після
         рестарту сервера це стосувалося ВСІХ зчитувачів: усі в памʼяті нові.
         Підʼєднання саме по собі вже є ознакою життя.
+
+        `connection` — сокет, який став власником пристрою. Хто не власник, той
+        не має права гасити статус: інакше старе зʼєднання, що доживає свої
+        шістдесят секунд, затирає стан, виставлений новим.
         """
         if device_id not in self.devices:
             device = Device(device_id, name)
@@ -39,8 +45,20 @@ class DeviceManager:
         device.is_online = True
         device.connected_at = datetime.now()
         device.last_seen = datetime.now()
+        if connection is not None:
+            device.connection = connection
 
         return device
+
+    def owns_connection(self, device_id: str, connection: Any) -> bool:
+        """Чи належить пристрій саме цьому зʼєднанню.
+
+        Хендлер, який завершується, питає про це перед тим, як гасити статус.
+        Відповідь «ні» означає, що плату вже перехопило свіжіше зʼєднання і
+        чіпати її не можна.
+        """
+        device = self.devices.get(device_id)
+        return bool(device is not None and device.connection is connection)
     
     def update_device_data(self, device_id: str, data: dict) -> Device:
         """Оновити дані пристрою"""
