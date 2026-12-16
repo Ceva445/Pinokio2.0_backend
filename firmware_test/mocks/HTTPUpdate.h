@@ -2,6 +2,12 @@
 // Мок OTA. Головне, що з нього потрібно: ЧИ було завантаження взагалі.
 #include "Arduino.h"
 #include "WiFi.h"
+#include "HTTPClient.h"
+#include <functional>
+
+// Бібліотека дає змогу дописати свої заголовки через колбек, який кличе перед
+// відправкою запиту. Прошивка цим і користується, щоб назвати себе.
+using HTTPUpdateRequestCB = std::function<void(HTTPClient*)>;
 
 typedef enum {
   HTTP_UPDATE_FAILED,
@@ -24,7 +30,12 @@ extern OtaState ota;
 class HTTPUpdateClass {
  public:
   void rebootOnUpdate(bool v) { reboot_ = v; }
-  t_httpUpdate_return update(WiFiClient&, const String& url, const String& current) {
+  t_httpUpdate_return update(WiFiClient&, const String& url, const String& current,
+                             HTTPUpdateRequestCB requestCB = nullptr) {
+    if (requestCB) {
+      HTTPClient http;
+      requestCB(&http);   // заголовки лягають у hw::http.headers
+    }
     hw::ota.downloads.push_back(url.s);
     hw::ota.sentVersions.push_back(current.s);
     hw::advance(hw::ota.downloadMs);

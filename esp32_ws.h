@@ -64,6 +64,12 @@ const bool    WS_USE_TLS   = true;  // true → beginSSL (wss://)
 // Ця версія має ЗБІГАТИСЯ з тим, що адмін вписав при заливці прошивки.
 #define FIRMWARE_VERSION "1.0.10"
 const char* OTA_DOWNLOAD_PATH = "/api/firmware/download";
+// Плата називає себе в кожному запиті про оновлення. Без цього сервер не може
+// роздавати версію вибірково: запити приходять через тунель, тож у журналі
+// видно лише docker-шлюз, однаковий для всіх читачів. Відповідь залежить від
+// цього заголовка — кому не призначено, той дістає version: null і нічого не
+// качає.
+const char* OTA_DEVICE_HEADER = "X-Device-Id";
 // Дешевий ендпоінт: віддає саме {"version":"1.0.10"}, кілька десятків байтів.
 const char* OTA_VERSION_PATH  = "/api/firmware/version";
 
@@ -1109,6 +1115,7 @@ String fetchServerVersion() {
     if (!http.begin(client, url)) return String();
     http.setConnectTimeout(OTA_HTTP_TIMEOUT_MS);
     http.setTimeout(OTA_HTTP_TIMEOUT_MS);
+    http.addHeader(OTA_DEVICE_HEADER, cfgDeviceId());
     code = http.GET();
     if (code == HTTP_CODE_OK) body = http.getString();
     http.end();
@@ -1117,6 +1124,7 @@ String fetchServerVersion() {
     if (!http.begin(client, url)) return String();
     http.setConnectTimeout(OTA_HTTP_TIMEOUT_MS);
     http.setTimeout(OTA_HTTP_TIMEOUT_MS);
+    http.addHeader(OTA_DEVICE_HEADER, cfgDeviceId());
     code = http.GET();
     if (code == HTTP_CODE_OK) body = http.getString();
     http.end();
@@ -1127,7 +1135,11 @@ String fetchServerVersion() {
     return String();
   }
 
-  // {"version":"1.0.10"} — вручну, щоб не тягнути парсер JSON заради одного поля.
+  // {"version":"1.0.10"} — вручну, щоб не тягнути парсер JSON заради одного
+  // поля. Сервер може відповісти {"version":null}: це не помилка, а «цій платі
+  // нічого не призначено» (роздачу вимкнено або її немає в переліку). Лапок
+  // після двокрапки тоді немає, ми повертаємо порожньо — і checkForOTA() мовчки
+  // виходить, не чіпаючи мегабайтного образу.
   int keyAt = body.indexOf("\"version\"");
   if (keyAt < 0) return String();
   int colonAt = body.indexOf(':', keyAt);
@@ -1165,16 +1177,23 @@ void checkForOTA() {
   logLine("OTA aktualizacja " FIRMWARE_VERSION " -> " + onServer
           + " | wolna pamiec " + String(freeHeap) + " B");
 
+  // HTTPUpdate сам складає запит, тож свій заголовок додаємо через колбек, який
+  // бібліотека кличе перед відправкою. Інакше сервер не знав би, кому віддає
+  // образ, і адресна роздача працювала б лише наполовину.
+  HTTPUpdateRequestCB addDeviceHeader = [](HTTPClient* http) {
+    http->addHeader(OTA_DEVICE_HEADER, cfgDeviceId());
+  };
+
   t_httpUpdate_return ret;
   if (url.startsWith("https")) {
     WiFiClientSecure client;
     client.setInsecure();
     httpUpdate.rebootOnUpdate(true);
-    ret = httpUpdate.update(client, url, FIRMWARE_VERSION);
+    ret = httpUpdate.update(client, url, FIRMWARE_VERSION, addDeviceHeader);
   } else {
     WiFiClient client;
     httpUpdate.rebootOnUpdate(true);
-    ret = httpUpdate.update(client, url, FIRMWARE_VERSION);
+    ret = httpUpdate.update(client, url, FIRMWARE_VERSION, addDeviceHeader);
   }
 
   switch (ret) {

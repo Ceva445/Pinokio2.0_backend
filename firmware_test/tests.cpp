@@ -465,3 +465,47 @@ TEST(timers_survive_the_millis_rollover) {
   CHECK_MSG(rssiHistoryLine().indexOf("brak probek") < 0,
             "заміри сигналу зупинились після переповнення");
 }
+
+// ===========================================================================
+// 12. Адресна роздача: плата мусить назвати себе, а «нічого не призначено»
+//     має бути тихим станом, а не помилкою
+// ===========================================================================
+TEST(the_board_names_itself_when_asking_about_a_version) {
+  hw::sd.files["/config.txt"] = "DEVICE_ID=E-7\n";
+  bootHealthy();
+  run(6UL * 60UL * 1000UL);      // перетнути OTA_FIRST_CHECK_MS
+
+  CHECK_MSG(!hw::http.requestedUrls.empty(), "про версію не питали взагалі");
+  auto it = hw::http.headers.find("X-Device-Id");
+  CHECK_MSG(it != hw::http.headers.end(),
+            "запит про версію без X-Device-Id — адресна роздача неможлива");
+  CHECK_MSG(it->second == "E-7",
+            "у заголовку мав бути DEVICE_ID з картки, а був: " + it->second);
+}
+
+TEST(the_board_names_itself_when_downloading_the_image) {
+  hw::sd.files["/config.txt"] = "DEVICE_ID=E-7\n";
+  hw::http.body = "{\"version\":\"1.0.11\"}";
+  hw::ota.downloadMs = 1000;
+  bootHealthy();
+  run(6UL * 60UL * 1000UL);
+
+  CHECK_MSG(!hw::ota.downloads.empty(), "завантаження не почалось");
+  auto it = hw::http.headers.find("X-Device-Id");
+  CHECK_MSG(it != hw::http.headers.end() && it->second == "E-7",
+            "образ тягнули, не назвавши себе — сервер не знає, кому віддав");
+}
+
+TEST(a_null_version_means_nothing_is_assigned_and_stays_quiet) {
+  // Саме так сервер відповідає, коли роздачу вимкнено або плати немає в
+  // переліку отримувачів.
+  hw::http.body = "{\"version\":null}";
+  bootHealthy();
+  run(6UL * 60UL * 1000UL);
+
+  CHECK_MSG(hw::ota.downloads.empty(),
+            "сервер нічого не призначив, а плата все одно полізла по образ");
+  CHECK_NO_LOG("OTA aktualizacja");
+  // Це не збій звʼязку, тож і скаржитись у лог нема на що.
+  CHECK_NO_LOG("OTA pytanie o wersje nieudane");
+}

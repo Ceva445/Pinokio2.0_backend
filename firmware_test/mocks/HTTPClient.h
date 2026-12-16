@@ -3,6 +3,7 @@
 // прошивка стукала — так перевіряється, що важкого .bin не тягнуть даремно.
 #include "Arduino.h"
 #include "WiFi.h"
+#include <map>
 
 #define HTTP_CODE_OK 200
 
@@ -13,6 +14,8 @@ struct HttpState {
   unsigned long delayMs = 150;
   bool beginFails = false;
   std::vector<std::string> requestedUrls;
+  // Заголовки останнього запиту: так тест бачить, чи плата назвала себе.
+  std::map<std::string, std::string> headers;
 };
 extern HttpState http;
 }  // namespace hw
@@ -25,6 +28,9 @@ class HTTPClient {
   }
   void setConnectTimeout(uint16_t) {}
   void setTimeout(uint16_t) {}
+  void addHeader(const String& name, const String& value) {
+    hw::http.headers[name.s] = value.s;
+  }
   int GET() {
     hw::http.requestedUrls.push_back(url_);
     hw::advance(hw::http.delayMs);
