@@ -1,0 +1,106 @@
+#pragma once
+// Мок WiFi. Тест сам вирішує, чи є мережа, який рівень сигналу і до якої точки
+// доступу плата причеплена, а також чи відкривається TCP до сервера.
+#include "Arduino.h"
+
+#define WL_IDLE_STATUS 0
+#define WL_NO_SSID_AVAIL 1
+#define WL_SCAN_COMPLETED 2
+#define WL_CONNECTED 3
+#define WL_CONNECT_FAILED 4
+#define WL_CONNECTION_LOST 5
+#define WL_DISCONNECTED 6
+
+typedef int WiFiEvent_t;
+#define ARDUINO_EVENT_WIFI_STA_DISCONNECTED 5
+
+struct WiFiEventInfo_t {
+  struct { uint8_t reason; } wifi_sta_disconnected;
+};
+
+typedef void (*WiFiEventCb)(WiFiEvent_t, WiFiEventInfo_t);
+
+class IPAddress {
+ public:
+  uint8_t o[4] = {0, 0, 0, 0};
+  IPAddress() {}
+  IPAddress(uint8_t a, uint8_t b, uint8_t c, uint8_t d) { o[0]=a; o[1]=b; o[2]=c; o[3]=d; }
+  bool operator==(const IPAddress& x) const { return memcmp(o, x.o, 4) == 0; }
+  String toString() const {
+    char b[20];
+    snprintf(b, sizeof b, "%u.%u.%u.%u", o[0], o[1], o[2], o[3]);
+    return String(b);
+  }
+};
+
+namespace hw {
+// Стан радіо, яким керує тест.
+struct WifiState {
+  int status = WL_DISCONNECTED;
+  int rssi = -50;
+  std::string bssid = "38:FF:36:0E:46:78";
+  int channel = 1;
+  // Скільки разів прошивка кликала begin() / disconnect(): так тест міряє,
+  // чи не смикаємо радіо частіше, ніж домовлено.
+  int beginCalls = 0;
+  int disconnectCalls = 0;
+  std::vector<std::string> beginArgs;    // "ssid|pass" кожної спроби
+  bool sleepDisabled = false;
+  // DNS: порожньо = збій; інакше адреса, яку віддає hostByName.
+  bool dnsOk = true;
+  IPAddress dnsAddr{10, 0, 0, 7};
+  unsigned long dnsDelayMs = 20;
+  // TCP до сервера.
+  bool tcpOpen = true;
+  unsigned long tcpDelayMs = 30;
+  WiFiEventCb eventCb = nullptr;
+};
+extern WifiState wifi;
+
+// Подати подію розриву так, як її подав би драйвер.
+void fireWifiDisconnect(uint8_t reason);
+}  // namespace hw
+
+class WiFiClass {
+ public:
+  void onEvent(WiFiEventCb cb) { hw::wifi.eventCb = cb; }
+  void begin(const char* ssid, const char* pass) {
+    hw::wifi.beginCalls++;
+    hw::wifi.beginArgs.push_back(std::string(ssid ? ssid : "") + "|" + (pass ? pass : ""));
+  }
+  void disconnect() { hw::wifi.disconnectCalls++; }
+  void setSleep(bool off) { hw::wifi.sleepDisabled = !off; }
+  int status() const { return hw::wifi.status; }
+  int RSSI() const { return hw::wifi.status == WL_CONNECTED ? hw::wifi.rssi : 0; }
+  int channel() const { return hw::wifi.status == WL_CONNECTED ? hw::wifi.channel : 0; }
+  String BSSIDstr() const {
+    return hw::wifi.status == WL_CONNECTED ? String(hw::wifi.bssid) : String("");
+  }
+  IPAddress localIP() const {
+    return hw::wifi.status == WL_CONNECTED ? IPAddress(192, 168, 88, 83) : IPAddress();
+  }
+  IPAddress gatewayIP() const {
+    return hw::wifi.status == WL_CONNECTED ? IPAddress(192, 168, 88, 1) : IPAddress();
+  }
+  IPAddress dnsIP() const {
+    return hw::wifi.status == WL_CONNECTED ? IPAddress(208, 67, 220, 220) : IPAddress();
+  }
+  String macAddress() const { return String("00:70:07:25:7B:74"); }
+  bool hostByName(const char* /*host*/, IPAddress& out) {
+    hw::advance(hw::wifi.dnsOk ? hw::wifi.dnsDelayMs : 7000);
+    out = hw::wifi.dnsOk ? hw::wifi.dnsAddr : IPAddress(0, 0, 0, 0);
+    // Справжній hostByName уміє віддати true з адресою 0.0.0.0 — саме на цьому
+    // попередня версія прошивки звинувачувала тунель замість DNS.
+    return true;
+  }
+};
+extern WiFiClass WiFi;
+
+class WiFiClient {
+ public:
+  bool connect(IPAddress, uint16_t, unsigned long timeout) {
+    hw::advance(hw::wifi.tcpOpen ? hw::wifi.tcpDelayMs : timeout);
+    return hw::wifi.tcpOpen;
+  }
+  void stop() {}
+};
