@@ -1,5 +1,19 @@
 // Керування прошивками (OTA)
 
+// Відомі читачі з останньої відповіді сервера — щоб у редакторі роздачі можна
+// було тицяти реальні DEVICE_ID, а не вписувати їх напам'ять.
+let knownReaders = [];
+let editingFirmware = null;
+
+// Як виглядає роздача конкретної версії в таблиці.
+function rolloutLabel(fw) {
+    if (!fw.rollout_enabled) return '🚫 wyłączone';
+    const devices = (fw.rollout_devices || '').trim();
+    if (!devices) return '⏸ nikomu (brak listy)';
+    if (devices === '*') return '🌍 wszystkim';
+    return '🎯 ' + devices;
+}
+
 function fmtSize(bytes) {
     if (bytes == null) return '—';
     if (bytes < 1024) return bytes + ' B';
@@ -36,9 +50,20 @@ async function loadFirmware() {
         document.getElementById('activeMeta').textContent = active
             ? `${active.filename} · ${fmtSize(active.size)} · ${fmtDate(active.uploaded_at)}`
             : 'Brak aktywnej firmware';
+        document.getElementById('activeRollout').textContent = active
+            ? 'Rozdawanie: ' + rolloutLabel(active)
+            : '';
+
+        knownReaders = data.readers || [];
 
         // Історія
         renderHistory(data.history || []);
+
+        // Редактор міг лишитись відкритим — підтягуємо свіжі дані тієї ж версії.
+        if (editingFirmware) {
+            const fresh = (data.history || []).find(fw => fw.id === editingFirmware.id);
+            if (fresh) renderReaderChips();
+        }
     } catch (err) {
         console.error(err);
         showMessage('Błąd ładowania: ' + err.message, 'error');
@@ -50,7 +75,7 @@ function renderHistory(history) {
     tbody.innerHTML = '';
 
     if (!history.length) {
-        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;opacity:.6;">Brak wgranych wersji</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;opacity:.6;">Brak wgranych wersji</td></tr>';
         return;
     }
 
@@ -63,9 +88,16 @@ function renderHistory(history) {
             <td>${fw.uploaded_by || '—'}</td>
             <td>${fmtDate(fw.uploaded_at)}</td>
             <td>${fw.is_active ? '✅ aktywna' : '—'}</td>
+            <td>${rolloutLabel(fw)}</td>
             <td></td>
         `;
         const actions = tr.querySelector('td:last-child');
+
+        const rolloutBtn = document.createElement('button');
+        rolloutBtn.className = 'btn';
+        rolloutBtn.textContent = '🎯 Rozdawanie';
+        rolloutBtn.onclick = () => openRollout(fw);
+        actions.appendChild(rolloutBtn);
 
         if (!fw.is_active) {
             const activateBtn = document.createElement('button');
@@ -85,8 +117,103 @@ function renderHistory(history) {
     }
 }
 
+// ===== Редактор роздачі =====
+
+function currentDeviceList() {
+    return document.getElementById('rolloutDevices').value
+        .split(',')
+        .map(part => part.trim())
+        .filter(Boolean);
+}
+
+function renderReaderChips() {
+    const box = document.getElementById('rolloutReaders');
+    box.innerHTML = '';
+
+    if (!knownReaders.length) {
+        box.innerHTML = '<small style="opacity:.6;">Żaden czytnik nie łączył się od restartu serwera</small>';
+        return;
+    }
+
+    const selected = currentDeviceList().map(d => d.toLowerCase());
+    const all = currentDeviceList().includes('*');
+
+    for (const reader of knownReaders) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'btn';
+        const on = all || selected.includes(reader.id.toLowerCase());
+        chip.textContent = `${on ? '✔ ' : ''}${reader.id}${reader.online ? '' : ' (offline)'}`;
+        chip.style.opacity = on ? '1' : '.55';
+        chip.onclick = () => toggleReader(reader.id);
+        box.appendChild(chip);
+    }
+}
+
+function toggleReader(id) {
+    let list = currentDeviceList().filter(part => part !== '*');
+    const at = list.findIndex(part => part.toLowerCase() === id.toLowerCase());
+    if (at >= 0) list.splice(at, 1);
+    else list.push(id);
+
+    document.getElementById('rolloutDevices').value = list.join(',');
+    document.getElementById('rolloutEnabled').checked = list.length > 0;
+    renderReaderChips();
+}
+
+function openRollout(fw) {
+    editingFirmware = fw;
+    document.getElementById('rolloutVersion').textContent = fw.version;
+    document.getElementById('rolloutEnabled').checked = !!fw.rollout_enabled;
+    document.getElementById('rolloutDevices').value = fw.rollout_devices || '';
+    document.getElementById('rolloutEditor').style.display = '';
+    renderReaderChips();
+    document.getElementById('rolloutEditor').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function closeRollout() {
+    editingFirmware = null;
+    document.getElementById('rolloutEditor').style.display = 'none';
+}
+
+async function saveRollout() {
+    if (!editingFirmware) return;
+
+    const enabled = document.getElementById('rolloutEnabled').checked;
+    const devices = document.getElementById('rolloutDevices').value.trim();
+
+    // Увімкнена роздача з порожнім списком нічого не роздає — краще сказати це
+    // одразу, ніж лишити адміна чекати оновлення, якого не буде.
+    if (enabled && !devices) {
+        showMessage('Rozdawanie włączone, ale lista odbiorców pusta — nikt nic nie pobierze', 'error');
+        return;
+    }
+    if (enabled && devices === '*'
+        && !confirm(`Rozdać ${editingFirmware.version} WSZYSTKIM czytnikom? Pobieranie blokuje czytnik na kilka minut.`)) {
+        return;
+    }
+
+    try {
+        const res = await fetch(`/admin/api/firmware/${editingFirmware.id}/rollout`, {
+            method: 'PUT',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled, devices })
+        });
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.detail || `HTTP ${res.status}`);
+        }
+        showMessage(`✅ Zapisano rozdawanie dla ${editingFirmware.version}`, 'success');
+        closeRollout();
+        loadFirmware();
+    } catch (err) {
+        showMessage('❌ ' + err.message, 'error');
+    }
+}
+
 async function activateFirmware(id, version) {
-    if (!confirm(`Aktywować wersję ${version}? Urządzenia zaktualizują się do niej.`)) return;
+    if (!confirm(`Aktywować wersję ${version}? Rozdawanie trzeba włączyć osobno.`)) return;
     try {
         const res = await fetch(`/admin/api/firmware/${id}/activate`, {
             method: 'POST', credentials: 'include'
@@ -148,6 +275,22 @@ document.getElementById('firmwareForm').addEventListener('submit', async (e) => 
         submitBtn.disabled = false;
         submitBtn.textContent = '⬆️ Wgraj i aktywuj';
     }
+});
+
+document.getElementById('rolloutSave').addEventListener('click', saveRollout);
+document.getElementById('rolloutCancel').addEventListener('click', closeRollout);
+document.getElementById('rolloutDevices').addEventListener('input', renderReaderChips);
+
+document.getElementById('rolloutAll').addEventListener('click', () => {
+    document.getElementById('rolloutDevices').value = '*';
+    document.getElementById('rolloutEnabled').checked = true;
+    renderReaderChips();
+});
+
+document.getElementById('rolloutNone').addEventListener('click', () => {
+    document.getElementById('rolloutDevices').value = '';
+    document.getElementById('rolloutEnabled').checked = false;
+    renderReaderChips();
 });
 
 document.addEventListener('DOMContentLoaded', loadFirmware);

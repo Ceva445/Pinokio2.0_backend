@@ -49,11 +49,48 @@
                     <th>Wgrał</th>
                     <th>Data</th>
                     <th>Status</th>
+                    <th>Rozdawanie</th>
                     <th>Akcje</th>
                 </tr>
             </thead>
             <tbody></tbody>
         </table>
+
+        <div id="rolloutEditor" class="config-fieldset" style="display:none;margin-top:1.5rem;">
+            <legend>🎯 Rozdawanie wersji <span id="rolloutVersion"></span></legend>
+
+            <div class="form-group">
+                <label>
+                    <input type="checkbox" id="rolloutEnabled">
+                    Rozdawaj tę wersję
+                </label>
+                <small>Wyłączone = żadna płytka nic nie pobierze, nawet jeśli wersja jest aktywna.</small>
+            </div>
+
+            <div class="form-group">
+                <label for="rolloutDevices">Odbiorcy (DEVICE_ID po przecinku)</label>
+                <input type="text" id="rolloutDevices" class="config-input"
+                       placeholder="E-1,E-2">
+                <small>
+                    Puste = <strong>nikomu</strong>. Gwiazdka <code>*</code> = wszystkim,
+                    łącznie ze starymi płytkami, które nie podają jeszcze swojego
+                    <code>DEVICE_ID</code> (firmware starszy niż 1.0.10).
+                </small>
+            </div>
+
+            <div class="form-group">
+                <label>Znane czytniki</label>
+                <div id="rolloutReaders" style="display:flex;flex-wrap:wrap;gap:.4rem;"></div>
+                <small>Kliknij, żeby dodać lub usunąć z listy odbiorców.</small>
+            </div>
+
+            <div class="form-actions">
+                <button type="button" id="rolloutSave" class="btn btn-primary">💾 Zapisz</button>
+                <button type="button" id="rolloutAll" class="btn">🌍 Wszystkim</button>
+                <button type="button" id="rolloutNone" class="btn">🚫 Nikomu</button>
+                <button type="button" id="rolloutCancel" class="btn">Anuluj</button>
+            </div>
+        </div>
     </div>
 
     <div class="config-info">
@@ -62,20 +99,30 @@
             <h4>Obecnie aktywna</h4>
             <p id="activeVersion" style="font-size:1.4rem;font-weight:bold;">—</p>
             <p id="activeMeta" style="opacity:.7;"></p>
+            <p id="activeRollout" style="margin-top:.6rem;"></p>
         </div>
 
         <div class="info-box">
             <h4>Jak to działa</h4>
             <ul>
-                <li>ESP przy każdym <code>/api/data</code> dostaje nagłówek <code>X-Firmware-Version</code>.</li>
-                <li>Jeśli różni się od wersji na urządzeniu → ESP pobiera <code>/api/firmware/download</code> i przeprowadza OTA.</li>
-                <li>Wgranie tutaj natychmiast aktualizuje cache i nagłówek.</li>
+                <li>Czytnik co pół godziny pyta <code>/api/firmware/version</code> i podaje swoje
+                    <code>DEVICE_ID</code> w nagłówku <code>X-Device-Id</code>.</li>
+                <li>Serwer odpowiada wersją <strong>tylko wtedy</strong>, gdy rozdawanie jest
+                    włączone i ta płytka jest na liście odbiorców. Inaczej wraca
+                    <code>null</code> i płytka nic nie robi.</li>
+                <li>Dopiero przy różnicy wersji płytka pobiera <code>/api/firmware/download</code>
+                    (ok. 1,2 MB) i wykonuje OTA.</li>
+                <li>Wgranie pliku <strong>nie uruchamia</strong> rozdawania — trzeba je włączyć
+                    osobno.</li>
             </ul>
         </div>
 
         <div class="info-box warning">
             <h4>⚠️ Uwaga</h4>
             <p>Wgraj wyłącznie plik <code>.ino.bin</code> zbudowany z partycją OTA. Zły firmware może wymagać ręcznego wgrania przez kabel.</p>
+            <p>Pobieranie blokuje czytnik na kilka minut przy słabym łączu. Rozdawaj po
+               zmianie, nie w godzinach pracy — 16.12 rano taka aktualizacja zatrzymała
+               wydawanie sprzętu.</p>
         </div>
     </div>
 </div>
