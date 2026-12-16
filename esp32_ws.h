@@ -59,21 +59,34 @@ const bool    WS_USE_TLS   = true;  // true → beginSSL (wss://)
 
 // ===== OTA (лишається по HTTP — не критично до затримки) =====
 // Ця версія має ЗБІГАТИСЯ з тим, що адмін вписав при заливці прошивки.
-#define FIRMWARE_VERSION "1.0.8"
+#define FIRMWARE_VERSION "1.0.9"
 const char* OTA_DOWNLOAD_PATH = "/api/firmware/download";
+// Tani endpoint: oddaje samo {"version":"1.0.9"}, kilkadziesiat bajtow.
+const char* OTA_VERSION_PATH  = "/api/firmware/version";
 
 unsigned long lastOtaCheck = 0;
+bool otaPierwszeZrobione = false;
 const unsigned long OTA_CHECK_INTERVAL = 30UL * 60UL * 1000UL; // 30 хв
+// Pierwsze sprawdzenie dopiero po 5 minutach, a nie w setup(). Trzy z czterech
+// panik E-2 z 14.12 wypadly przy uptime 6-96 s, czyli dokladnie na sprawdzeniu
+// przy starcie - plytka podnosila drugi kontekst TLS, zanim pierwszy sie ustal.
+const unsigned long OTA_PIERWSZE_SPRAWDZENIE_MS = 5UL * 60UL * 1000UL;
+const uint16_t OTA_HTTP_TIMEOUT_MS = 5000;
+// Prog wolnej pamieci. Przy zywym WSS zostaje okolo 137 kB, wiec 90 kB nie
+// przeszkadza normalnej pracy, a odcina probe aktualizacji wtedy, gdy drugiego
+// kontekstu TLS po prostu nie ma z czego zbudowac.
+const uint32_t OTA_MIN_WOLNEJ_PAMIECI = 90000;
 
 // OTA приводить плату до тієї версії, що лежить на сервері — у БУДЬ-ЯКИЙ бік,
 // бо порівняння йде на збіг, а не на "новіша". Для тестового білда, залитого
 // по USB, це означає відкат через кілька секунд після старту.
 // Свідомо не #define: макрос з таким іменем конфліктує в збірці Arduino.
 //
-// WLACZONE, bo bin z tej wersji idzie na serwer jako aktywny: nie ma wtedy
-// skad wrocic na 1.0.7, a wszystkie czytniki podciagna diagnostyke same, bez
-// USB. Gdyby wgrac na serwer bin zbudowany z false, plytki stracilyby OTA na
-// stale - nastepna aktualizacja tylko z kablem, po kolei do kazdej.
+// ZOSTAJE WLACZONE I TO JEST WAZNE. Czytniki stoja na 1.0.8 z dzialajacym OTA,
+// wiec 1.0.9 dojdzie do nich bez USB. Gdyby kiedykolwiek wgrac na serwer bin
+// zbudowany z false, wszystkie plytki stracilyby OTA na stale - kazda kolejna
+// aktualizacja tylko z kablem, po kolei do kazdej. Leczenie panik polega na
+// tym, JAK sprawdzamy (patrz checkForOTA), a nie na wylaczeniu sprawdzania.
 const bool OTA_ENABLED = true;
 
 // ===== Diagnostyka lacza =====
@@ -200,6 +213,7 @@ String diagPowod = "";
 // Prototypy: setup() i loop() wolaja funkcje zdefiniowane nizej, a ten plik
 // nie jest szkicem .ino, wiec Arduino nie dopisze ich samo.
 void checkForOTA();
+String wersjaNaSerwerze();
 String serverOrigin();
 void logLine(const String& tekst);
 String kontekstSieci();
@@ -434,6 +448,10 @@ void diagnostykaLacza(const String& powod) {
   IPAddress adres;
   unsigned long t0 = millis();
   bool dnsOk = WiFi.hostByName(host.c_str(), adres);
+  // hostByName potrafi oddac true i wpisac 0.0.0.0. Poprzednia wersja szla
+  // wtedy dalej, pukala w port 0.0.0.0:443 i obwiniala tunel: szesc werdyktow
+  // "port nieosiagalny" z logow E-1 i E-2 bylo w rzeczywistosci padnietym DNS.
+  if (dnsOk && adres == IPAddress(0, 0, 0, 0)) dnsOk = false;
   logLine("DIAG DNS " + host + " -> " + (dnsOk ? adres.toString() : String("BLAD"))
           + " w " + String(millis() - t0) + " ms");
 
@@ -699,11 +717,10 @@ void setup() {
   nfc.SAMConfig();
   Serial.println("PN532 ready");
 
-  // Перевірка OTA при старті (по HTTP)
-  if (OTA_ENABLED) {
-    checkForOTA();
-  } else {
-    Serial.println("OTA: ВИМКНЕНО (діагностичний білд) — плата лишається на цій прошивці");
+  // Zadnego OTA w setup(): pierwsze sprawdzenie robi loop() po pieciu minutach.
+  lastOtaCheck = millis();
+  if (!OTA_ENABLED) {
+    Serial.println("OTA: ВИМКНЕНО — плата лишається на цій прошивці");
   }
 
   // Відкриваємо постійний WebSocket
@@ -781,7 +798,9 @@ void loop() {
   }
 
   // OTA: періодична перевірка оновлень
-  if (OTA_ENABLED && millis() - lastOtaCheck > OTA_CHECK_INTERVAL) {
+  unsigned long otaOdstep = otaPierwszeZrobione ? OTA_CHECK_INTERVAL
+                                                : OTA_PIERWSZE_SPRAWDZENIE_MS;
+  if (OTA_ENABLED && millis() - lastOtaCheck > otaOdstep) {
     checkForOTA();
   }
 
@@ -841,17 +860,76 @@ String serverOrigin() {
   return scheme + "://" + cfgHost() + ":" + String(cfgPort());
 }
 
+// Lekkie pytanie "co lezy na serwerze": kilkadziesiat bajtow zamiast calego
+// obrazu. Pusty wynik znaczy, ze nie udalo sie zapytac - wtedy nie ruszamy
+// ciezkiego pobierania, bo i tak nie wiemy, czy jest po co.
+String wersjaNaSerwerze() {
+  String url = serverOrigin() + String(OTA_VERSION_PATH);
+  HTTPClient http;
+  int kod = 0;
+  String tresc;
+
+  if (url.startsWith("https")) {
+    WiFiClientSecure client;
+    client.setInsecure();
+    if (!http.begin(client, url)) return String();
+    http.setConnectTimeout(OTA_HTTP_TIMEOUT_MS);
+    http.setTimeout(OTA_HTTP_TIMEOUT_MS);
+    kod = http.GET();
+    if (kod == HTTP_CODE_OK) tresc = http.getString();
+    http.end();
+  } else {
+    WiFiClient client;
+    if (!http.begin(client, url)) return String();
+    http.setConnectTimeout(OTA_HTTP_TIMEOUT_MS);
+    http.setTimeout(OTA_HTTP_TIMEOUT_MS);
+    kod = http.GET();
+    if (kod == HTTP_CODE_OK) tresc = http.getString();
+    http.end();
+  }
+
+  if (kod != HTTP_CODE_OK) {
+    logLine("OTA pytanie o wersje nieudane (HTTP " + String(kod) + ")");
+    return String();
+  }
+
+  // {"version":"1.0.9"} - recznie, zeby nie ciagnac parsera JSON dla jednego pola.
+  int klucz = tresc.indexOf("\"version\"");
+  if (klucz < 0) return String();
+  int dwukropek = tresc.indexOf(':', klucz);
+  if (dwukropek < 0) return String();
+  int a = tresc.indexOf('"', dwukropek + 1);
+  int b = (a < 0) ? -1 : tresc.indexOf('"', a + 1);
+  if (a < 0 || b < 0) return String();
+  return tresc.substring(a + 1, b);
+}
+
 // ===== OTA: завантажити й прошити активну версію з сервера =====
 void checkForOTA() {
   if (WiFi.status() != WL_CONNECTED) return;
 
   lastOtaCheck = millis();
+  otaPierwszeZrobione = true;
+
+  // Drugi kontekst TLS obok zywego WSS to glowny podejrzany o paniki. Jesli
+  // pamieci jest malo, lepiej odpuscic ten cykl niz zrestartowac czytnik.
+  uint32_t wolne = ESP.getFreeHeap();
+  if (wolne < OTA_MIN_WOLNEJ_PAMIECI) {
+    logLine("OTA odlozone: wolnej pamieci " + String(wolne) + " B, prog "
+            + String(OTA_MIN_WOLNEJ_PAMIECI) + " B");
+    return;
+  }
+
+  String naSerwerze = wersjaNaSerwerze();
+  if (naSerwerze.length() == 0) return;   // powod jest juz w logu
+  logLine("OTA sprawdzenie: serwer " + naSerwerze + ", plytka " FIRMWARE_VERSION);
+  if (naSerwerze == FIRMWARE_VERSION) return;   // nic do roboty, bez pobierania
 
   String url = serverOrigin() + String(OTA_DOWNLOAD_PATH);
-  // OTA to blokujace pobieranie w tej samej petli, ktora obsluguje sokiet.
-  // Jesli przeciagnie sie ponad dwa pingi, biblioteka zerwie polaczenie sama -
-  // dlatego kazde sprawdzenie zostawia slad w logu, obok zerwan.
-  logLine("OTA sprawdzenie " + url + " (wersja " FIRMWARE_VERSION ")");
+  // Dopiero stad zaczyna sie blokujace pobieranie w tej samej petli, ktora
+  // obsluguje sokiet - i tylko wtedy, gdy wersje naprawde sie roznia.
+  logLine("OTA aktualizacja " FIRMWARE_VERSION " -> " + naSerwerze
+          + " | wolna pamiec " + String(wolne) + " B");
 
   t_httpUpdate_return ret;
   if (url.startsWith("https")) {
