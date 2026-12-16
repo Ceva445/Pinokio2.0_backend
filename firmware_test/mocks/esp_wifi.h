@@ -22,9 +22,13 @@ struct WifiDriverConfig {
   wifi_config_t stored{};
   bool getFails = false;
   int setCalls = 0;
+  // Скільки разів драйвер відмовив, бо станція вже підключалася. Будь-яке
+  // число, крім нуля, означає, що конфігурацію ставлять надто пізно.
+  int rejectedWhileConnecting = 0;
 };
 extern WifiDriverConfig wifiDriver;
 }  // namespace hw
 
 esp_err_t esp_wifi_get_config(wifi_interface_t iface, wifi_config_t* conf);
 esp_err_t esp_wifi_set_config(wifi_interface_t iface, wifi_config_t* conf);
+esp_err_t esp_wifi_connect();

@@ -557,7 +557,11 @@ void diagnoseLink(const String& reason) {
 // Драйвер типово робить одну спробу асоціації і здається («max allowed 1»).
 // failure_retry_cnt велить йому повторювати; працює лише зі скануванням усіх
 // каналів, тому scan_method ставимо тим самим рухом.
-// Кликати ПІСЛЯ кожного WiFi.begin(): begin() перетирає конфігурацію станції.
+//
+// Кликати ЛИШЕ тоді, коли станція не підключається — інакше драйвер відмовить
+// («sta is connecting, cannot set config») і лічильник лишиться нулем. Правильне
+// місце одне: між записом конфігурації та стартом підключення, див.
+// startWifiConnect().
 void setAssocRetryCount() {
   wifi_config_t conf;
   if (esp_wifi_get_config(WIFI_IF_STA, &conf) != ESP_OK) return;
@@ -567,9 +571,21 @@ void setAssocRetryCount() {
 }
 
 void startWifiConnect() {
-  WiFi.begin(cfgSsid().c_str(), cfgPass().c_str());
+  // Порядок тут критичний, і помилка в ньому коштувала цілої версії. У 1.0.10
+  // лічильник спроб виставлявся ПІСЛЯ WiFi.begin() — і не виставлявся ніколи:
+  //   E (986)  wifi:sta is connecting, cannot set config
+  //   E (1408) wifi:Association refused too many times, max allowed 1
+  // Бо begin() робить memset усієї конфігурації станції (разом із
+  // failure_retry_cnt) і одразу кличе esp_wifi_connect(); поки станція
+  // підключається, драйвер відхиляє будь-яку зміну конфігурації.
+  //
+  // Тому: записуємо конфігурацію БЕЗ підключення (останній аргумент
+  // tryConnect = false), тоді вставляємо лічильник спроб, і аж тоді
+  // підключаємось самі.
+  WiFi.begin(cfgSsid().c_str(), cfgPass().c_str(), 0, nullptr, false);
   WiFi.setSleep(false);  // без modem sleep: менша затримка радіо
   setAssocRetryCount();
+  esp_wifi_connect();
 }
 
 // ===== Нагляд за WiFi =====

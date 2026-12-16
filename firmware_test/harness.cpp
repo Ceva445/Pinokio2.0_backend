@@ -74,9 +74,32 @@ esp_err_t esp_wifi_get_config(wifi_interface_t, wifi_config_t* conf) {
   return ESP_OK;
 }
 esp_err_t esp_wifi_set_config(wifi_interface_t, wifi_config_t* conf) {
+  if (hw::wifi.connecting) {
+    // Те саме, що друкує драйвер: "sta is connecting, cannot set config".
+    // Конфігурація НЕ зберігається — рівно так воно й поводиться.
+    hw::wifiDriver.rejectedWhileConnecting++;
+    return -1;
+  }
   hw::wifiDriver.stored = *conf;
   hw::wifiDriver.setCalls++;
   return ESP_OK;
+}
+
+esp_err_t esp_wifi_connect() {
+  hw::wifi.connecting = (hw::wifi.status != WL_CONNECTED);
+  return ESP_OK;
+}
+
+wl_status_t WiFiClass::begin(const char* ssid, const char* pass, int32_t,
+                             const uint8_t*, bool tryConnect) {
+  hw::wifi.beginCalls++;
+  hw::wifi.beginArgs.push_back(
+      std::string(ssid ? ssid : "") + "|" + (pass ? pass : ""));
+  // begin() робить memset усієї конфігурації станції — разом із
+  // failure_retry_cnt, який прошивка могла туди покласти раніше.
+  hw::wifiDriver.stored = wifi_config_t{};
+  if (tryConnect) hw::wifi.connecting = (hw::wifi.status != WL_CONNECTED);
+  return (wl_status_t) hw::wifi.status;
 }
 esp_reset_reason_t esp_reset_reason() { return hw::resetReason; }
 
@@ -174,7 +197,10 @@ void run(unsigned long ms) {
   }
 }
 
-void wifiUp() { hw::wifi.status = WL_CONNECTED; }
+void wifiUp() {
+  hw::wifi.status = WL_CONNECTED;
+  hw::wifi.connecting = false;   // асоціація вдалась
+}
 
 void wifiDown(uint8_t reason) { hw::fireWifiDisconnect(reason); }
 

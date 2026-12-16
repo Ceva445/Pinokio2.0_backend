@@ -110,12 +110,43 @@ TEST(reconnect_attempts_are_spaced_twenty_seconds_apart) {
   CHECK_EQ(hw::restartCount, 0);
 }
 
+// Найважливіше тут — ПОРЯДОК, і плата мусить стартувати так, як у житті: коли
+// мережі ще немає. У 1.0.10 лічильник спроб виставлявся після WiFi.begin(),
+// тобто коли станція вже підключалась, і драйвер відмовляв:
+//   E (986)  wifi:sta is connecting, cannot set config
+//   E (1408) wifi:Association refused too many times, max allowed 1
+// Конфігурація не зберігалась, тож фікс «max allowed 1» не спрацював ЖОДНОГО
+// разу, хоч у коді виглядав на місці.
 TEST(driver_is_told_to_retry_association) {
-  bootHealthy();
+  serverDown();
+  boot();            // мережі немає — саме тоді драйвер і буває «connecting»
+
+  CHECK_MSG(hw::wifiDriver.rejectedWhileConnecting == 0,
+            "драйвер відхилив конфігурацію "
+            + std::to_string(hw::wifiDriver.rejectedWhileConnecting)
+            + " раз(ів): її ставлять уже після початку підключення");
   CHECK_MSG(hw::wifiDriver.setCalls > 0, "esp_wifi_set_config не кликали взагалі");
   CHECK_EQ((int) hw::wifiDriver.stored.sta.failure_retry_cnt, 5);
   CHECK_MSG(hw::wifiDriver.stored.sta.scan_method == WIFI_ALL_CHANNEL_SCAN,
             "без скану всіх каналів failure_retry_cnt драйвер ігнорує");
+}
+
+TEST(begin_wipes_the_retry_count_so_every_reconnect_sets_it_again) {
+  // WiFi.begin() робить memset конфігурації станції, тож кожна нова спроба
+  // мусить вставляти лічильник наново — інакше він живе лише до першого
+  // переподключення.
+  serverDown();
+  boot();
+
+  hw::wifiDriver = hw::WifiDriverConfig{};   // забути все, що було на старті
+  run(25000);                                // дочекатись реконекту з loop()
+
+  CHECK_MSG(hw::wifiDriver.setCalls > 0,
+            "реконект не виставив лічильник спроб узагалі");
+  CHECK_MSG(hw::wifiDriver.rejectedWhileConnecting == 0,
+            "реконект ставить конфігурацію запізно — драйвер її відхилив");
+  CHECK_EQ((int) hw::wifiDriver.stored.sta.failure_retry_cnt, 5);
+  CHECK_EQ(hw::restartCount, 0);
 }
 
 // ===========================================================================

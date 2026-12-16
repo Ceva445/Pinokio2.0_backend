@@ -11,6 +11,7 @@
 #define WL_CONNECTION_LOST 5
 #define WL_DISCONNECTED 6
 
+typedef int wl_status_t;
 typedef int WiFiEvent_t;
 #define ARDUINO_EVENT_WIFI_STA_DISCONNECTED 5
 
@@ -46,6 +47,10 @@ struct WifiState {
   int disconnectCalls = 0;
   std::vector<std::string> beginArgs;    // "ssid|pass" кожної спроби
   bool sleepDisabled = false;
+  // Станція в процесі підключення. Поки так, драйвер відхиляє будь-яку зміну
+  // конфігурації: "sta is connecting, cannot set config". Саме на цьому 1.0.10
+  // втрачала failure_retry_cnt — виставляла його вже після esp_wifi_connect().
+  bool connecting = false;
   // DNS: порожньо = збій; інакше адреса, яку віддає hostByName.
   bool dnsOk = true;
   IPAddress dnsAddr{10, 0, 0, 7};
@@ -64,13 +69,23 @@ void fireWifiDisconnect(uint8_t reason);
 class WiFiClass {
  public:
   void onEvent(WiFiEventCb cb) { hw::wifi.eventCb = cb; }
-  void begin(const char* ssid, const char* pass) {
-    hw::wifi.beginCalls++;
-    hw::wifi.beginArgs.push_back(std::string(ssid ? ssid : "") + "|" + (pass ? pass : ""));
+  // Сигнатура як у ядра 3.3.11: останній аргумент вирішує, чи підключатися
+  // одразу. Саме він дає вставити конфігурацію до старту асоціації.
+  wl_status_t begin(const char* ssid, const char* pass, int32_t = 0,
+                    const uint8_t* = nullptr, bool tryConnect = true);
+
+  void disconnect() {
+    hw::wifi.disconnectCalls++;
+    hw::wifi.connecting = false;   // esp_wifi_disconnect() виводить зі стану
   }
-  void disconnect() { hw::wifi.disconnectCalls++; }
   void setSleep(bool off) { hw::wifi.sleepDisabled = !off; }
-  int status() const { return hw::wifi.status; }
+
+  // Не const: щойно асоціація вдалась, драйвер уже не «connecting», і це
+  // природна точка, де мок це помічає — прошивка питає статус постійно.
+  int status() {
+    if (hw::wifi.status == WL_CONNECTED) hw::wifi.connecting = false;
+    return hw::wifi.status;
+  }
   int RSSI() const { return hw::wifi.status == WL_CONNECTED ? hw::wifi.rssi : 0; }
   int channel() const { return hw::wifi.status == WL_CONNECTED ? hw::wifi.channel : 0; }
   String BSSIDstr() const {
