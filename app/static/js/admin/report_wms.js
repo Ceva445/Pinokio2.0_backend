@@ -29,6 +29,21 @@ function wmsKomunikat(tekst, blad = false) {
     pole.style.color = blad ? "var(--usage-crit)" : "";
 }
 
+/* Pomijanie kierowników: wybór zostaje na następne wejście, bo raz ustawiony
+   trzyma się całej pracy z tym ekranem. */
+const WMS_KLUCZ_KIEROWNICY = "wms.excludeManagers";
+
+function wmsPomijaKierownikow() {
+    const pole = $w("wmsExcludeManagers");
+    return !!(pole && pole.checked);
+}
+
+/* Jeden parametr dla wszystkich czterech wejść — ekran i plik muszą
+   pokazywać to samo. */
+function wmsParametry(adres) {
+    return wmsPomijaKierownikow() ? `${adres}?exclude_managers=true` : adres;
+}
+
 /* Ten sam formularz idzie i po wynik, i po plik — stąd jedno miejsce. */
 function wmsFormData() {
     const plik = $w("wmsFile").files[0];
@@ -98,8 +113,17 @@ function wmsRysuj(raport) {
         ? `Import ze skryptu ${raport.import.received_at}` +
           `${raport.import.origin ? " (" + raport.import.origin + ")" : ""}`
         : "Plik wgrany ręcznie";
+    // Bez tej informacji nie widać, czy przełącznik w ogóle zadziałał: liczby
+    // po prostu robią się mniejsze i nie wiadomo, kogo zabrakło.
+    let pominieci = "";
+    if (raport.managers_excluded) {
+        pominieci = t.managers_skipped
+            ? ` Pominięto kierowników: ${t.managers_skipped}.`
+            : " Kierownicy pominięci — w tym okresie żaden nie pracował.";
+    }
+
     $w("wmsStamp").textContent =
-        `${skad}. Okres: ${raport.from} – ${raport.to} (${raport.hours} h).`;
+        `${skad}. Okres: ${raport.from} – ${raport.to} (${raport.hours} h).${pominieci}`;
 
     $w("wmsTiles").innerHTML = `
         <div class="usage-tile warn">
@@ -134,7 +158,7 @@ async function wmsOstatni(cicho = false) {
     if (!cicho) wmsKomunikat("Pobieram ostatni import…");
 
     try {
-        const odpowiedz = await fetch("/admin/api/reports/wms/latest", {
+        const odpowiedz = await fetch(wmsParametry("/admin/api/reports/wms/latest"), {
             credentials: "include",
             headers: { "X-Requested-With": "XMLHttpRequest" }
         });
@@ -160,7 +184,7 @@ async function wmsAnalizuj() {
     wmsKomunikat("Analizuję…");
 
     try {
-        const odpowiedz = await fetch("/admin/api/reports/wms", {
+        const odpowiedz = await fetch(wmsParametry("/admin/api/reports/wms"), {
             method: "POST",
             body: dane,
             credentials: "include",
@@ -187,7 +211,7 @@ async function wmsAnalizuj() {
 async function wmsPobierz() {
     // Dane ze skryptu leżą na serwerze — nie ma czego wysyłać drugi raz.
     if (wmsRaport && wmsRaport.import) {
-        window.location = "/admin/api/reports/wms/latest.xlsx";
+        window.location = wmsParametry("/admin/api/reports/wms/latest.xlsx");
         return;
     }
 
@@ -196,7 +220,7 @@ async function wmsPobierz() {
 
     $w("wmsDownload").disabled = true;
     try {
-        const odpowiedz = await fetch("/admin/api/reports/wms.xlsx", {
+        const odpowiedz = await fetch(wmsParametry("/admin/api/reports/wms.xlsx"), {
             method: "POST",
             body: dane,
             credentials: "include",
@@ -237,6 +261,25 @@ document.addEventListener("DOMContentLoaded", () => {
         $w("wmsDownload").disabled = true;
         wmsKomunikat("Plik wybrany. Kliknij „Analizuj wgrany plik”.");
     });
+
+    const przelacznik = $w("wmsExcludeManagers");
+    if (przelacznik) {
+        przelacznik.checked = localStorage.getItem(WMS_KLUCZ_KIEROWNICY) === "1";
+
+        // Przestawienie liczy raport od nowa: wgrany plik idzie na serwer
+        // drugi raz, a dane ze skryptu i tak tam leżą. Dzięki temu ekran nigdy
+        // nie pokazuje wyniku policzonego z innym ustawieniem.
+        przelacznik.addEventListener("change", () => {
+            localStorage.setItem(
+                WMS_KLUCZ_KIEROWNICY, przelacznik.checked ? "1" : "0"
+            );
+            if (wmsRaport && wmsRaport.import) {
+                wmsOstatni();
+            } else if ($w("wmsFile").files[0]) {
+                wmsAnalizuj();
+            }
+        });
+    }
 
     // Wejście na ekran pokazuje to, co przysłał skrypt. Brak importu to nie
     // błąd — po prostu jeszcze nic nie przyszło.

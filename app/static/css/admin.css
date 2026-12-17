@@ -1006,3 +1006,19 @@
     max-width: 640px;
     line-height: 1.45;
 }
+
+/* Raport WMS: przełącznik pomijania kierowników */
+.wms-toggle {
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+    cursor: pointer;
+    user-select: none;
+    white-space: nowrap;
+}
+
+.wms-toggle input {
+    width: auto;
+    margin: 0;
+    cursor: pointer;
+}

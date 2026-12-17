@@ -345,3 +345,131 @@ async def test_raport_mowi_jaki_okres_opisuje(db_session, magazyn, ruchy):
 
     assert raport["from"].startswith("2026-09-29")      # ruch sprzed 40 godzin
     assert raport["to"].startswith("2026-10-01")
+
+
+# ---------------------------------------------------------------------------
+# Pomijanie kierowników
+# ---------------------------------------------------------------------------
+# Kierownik pracuje w WMS jak każdy, ale skanera dla siebie nie pobiera — wydaje
+# go innym. Dlatego zawsze siedział na górze listy „pracowali bez sprzętu",
+# choć nie ma tam nic do wyjaśniania.
+async def _kierownik(db, username, rola=None):
+    from models.db_user import UserDB, UserRole
+
+    user = UserDB(
+        first_name="Kazimierz", last_name="Kierownik",
+        username=username, password_hash="x",
+        role=rola or UserRole.manager,
+    )
+    db.add(user)
+    await db.commit()
+    return user
+
+
+async def test_bez_flagi_kierownik_zostaje_w_raporcie(db_session):
+    """Domyślnie nic się nie zmienia — raport wygląda jak dotąd."""
+    db_session.add(EmployeeDB(wms_login="C-KIEROWNIK", first_name="Kazimierz",
+                              last_name="Kierownik", company="Ceva", rfid="r-k"))
+    await _kierownik(db_session, "C-KIEROWNIK")
+
+    raport = await zbierz(db_session, parse_wms(_plik([_wiersz("C-KIEROWNIK")])))
+
+    assert raport["totals"]["not_registered"] == 1
+    assert raport["totals"]["managers_skipped"] == 0
+    assert raport["managers_excluded"] is False
+
+
+async def test_flaga_usuwa_kierownika_z_listy_bez_sprzetu(db_session):
+    db_session.add(EmployeeDB(wms_login="C-KIEROWNIK", first_name="Kazimierz",
+                              last_name="Kierownik", company="Ceva", rfid="r-k"))
+    await _kierownik(db_session, "C-KIEROWNIK")
+
+    raport = await zbierz(
+        db_session, parse_wms(_plik([_wiersz("C-KIEROWNIK")])), exclude_managers=True
+    )
+
+    assert raport["not_registered"] == []
+    assert raport["totals"]["managers_skipped"] == 1
+    assert raport["managers_excluded"] is True
+
+
+async def test_flaga_usuwa_kierownika_takze_z_nieznanych_loginow(db_session):
+    """Kierownika bez wpisu w employees raport wrzucał do „nieznanych loginów" —
+    tam też nie ma po nim czego szukać."""
+    await _kierownik(db_session, "C-NIEZNANY")
+
+    raport = await zbierz(
+        db_session, parse_wms(_plik([_wiersz("C-NIEZNANY")])), exclude_managers=True
+    )
+
+    assert raport["unknown"] == []
+    assert raport["totals"]["managers_skipped"] == 1
+
+
+async def test_flaga_nie_rusza_zwyklych_pracownikow(db_session):
+    """Najważniejszy warunek: odsiewamy kierowników, a nie wszystkich."""
+    db_session.add(EmployeeDB(wms_login="P-PRACOWNIK", first_name="Piotr",
+                              last_name="Pracownik", company="Profit", rfid="r-p"))
+    await _kierownik(db_session, "C-KIEROWNIK")
+
+    plik = _plik([_wiersz("C-KIEROWNIK"), _wiersz("P-PRACOWNIK")])
+    raport = await zbierz(db_session, parse_wms(plik), exclude_managers=True)
+
+    assert [w["login"] for w in raport["not_registered"]] == ["P-PRACOWNIK"]
+    assert raport["totals"]["managers_skipped"] == 1
+
+
+async def test_admin_i_obserwator_zostaja_w_raporcie(db_session):
+    """Flaga mówi „pomiń kierowników" i tyle — inne role zostają."""
+    from models.db_user import UserRole
+
+    await _kierownik(db_session, "C-ADMIN", rola=UserRole.admin)
+    await _kierownik(db_session, "C-OBSERWATOR", rola=UserRole.observer)
+
+    plik = _plik([_wiersz("C-ADMIN"), _wiersz("C-OBSERWATOR")])
+    raport = await zbierz(db_session, parse_wms(plik), exclude_managers=True)
+
+    assert {w["login"] for w in raport["unknown"]} == {"C-ADMIN", "C-OBSERWATOR"}
+    assert raport["totals"]["managers_skipped"] == 0
+
+
+async def test_login_porownywany_bez_wzgledu_na_wielkosc_liter(db_session):
+    """W pliku z WMS login bywa pisany inaczej niż w koncie."""
+    await _kierownik(db_session, "c-kierownik")
+
+    raport = await zbierz(
+        db_session, parse_wms(_plik([_wiersz("C-KIEROWNIK")])), exclude_managers=True
+    )
+
+    assert raport["totals"]["managers_skipped"] == 1
+    assert raport["unknown"] == []
+
+
+async def test_wylaczone_konto_kierownika_tez_pomijamy(db_session):
+    """Rola mówi, czym człowiek zajmował się przy tej pracy — a nie czy dziś
+    może się zalogować."""
+    from models.db_user import UserDB, UserRole
+
+    db_session.add(UserDB(first_name="K", last_name="K", username="C-BYLY",
+                          password_hash="x", role=UserRole.manager, is_active=False))
+    await db_session.commit()
+
+    raport = await zbierz(
+        db_session, parse_wms(_plik([_wiersz("C-BYLY")])), exclude_managers=True
+    )
+
+    assert raport["totals"]["managers_skipped"] == 1
+
+
+async def test_liczba_ruchow_w_pliku_zostaje_bez_zmian(db_session):
+    """Kafelek „ruchy w pliku" opisuje plik, nie wynik filtrowania."""
+    await _kierownik(db_session, "C-KIEROWNIK")
+    db_session.add(EmployeeDB(wms_login="P-PRACOWNIK", first_name="P", last_name="P",
+                              company="Profit", rfid="r-p"))
+    await db_session.commit()
+
+    plik = _plik([_wiersz("C-KIEROWNIK"), _wiersz("C-KIEROWNIK"), _wiersz("P-PRACOWNIK")])
+    raport = await zbierz(db_session, parse_wms(plik), exclude_managers=True)
+
+    assert raport["totals"]["rows_total"] == 3
+    assert raport["totals"]["logins_in_window"] == 1

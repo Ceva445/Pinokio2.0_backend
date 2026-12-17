@@ -40,6 +40,7 @@ from sqlalchemy.orm import selectinload
 from app.dependencies.admin import require_admin
 from db.session import get_db
 from models.db_employee import EmployeeDB
+from models.db_user import UserDB, UserRole
 from models.db_wms_import import WmsImportDB
 from models.db_transaction import TransactionDB, TransactionType
 from routers.admin.report_usage import content_disposition
@@ -267,9 +268,41 @@ def mial_sprzet(okresy: list[tuple[datetime, datetime]], moment: datetime) -> bo
     return any(od <= moment <= do for od, do in okresy)
 
 
-async def zbierz(db: AsyncSession, ruchy: list[Ruch]) -> dict:
+async def loginy_kierownikow(db: AsyncSession) -> set[str]:
+    """Loginy kont kierowników w Pinokio.
+
+    Kierownik pracuje w WMS tak samo jak reszta, ale skanera dla siebie nie
+    pobiera — wydaje go innym. Dlatego w tym raporcie zawsze siedział na
+    górze listy "pracowali bez sprzętu", choć nie ma tam nic do wyjaśniania.
+
+    Bierzemy wszystkie konta z rolą kierownika, także wyłączone: rola mówi,
+    czym człowiek zajmował się przy tej pracy, a nie czy dziś może się
+    zalogować.
+    """
+    loginy = (await db.execute(
+        select(UserDB.username).where(UserDB.role == UserRole.manager)
+    )).scalars().all()
+    return {login.upper() for login in loginy if login}
+
+
+async def zbierz(
+    db: AsyncSession, ruchy: list[Ruch], *, exclude_managers: bool = False
+) -> dict:
     od, do = okno(ruchy)
     po_loginie = zgrupuj(ruchy)
+
+    # Odsiewamy po zgrupowaniu, przed liczeniem czegokolwiek — inaczej
+    # kierownicy wpadliby i do "bez sprzętu", i do "nieznanych loginów".
+    pominieto_kierownikow = 0
+    if exclude_managers:
+        kierownicy = await loginy_kierownikow(db)
+        przed = len(po_loginie)
+        po_loginie = {
+            login: ruchy_loginu
+            for login, ruchy_loginu in po_loginie.items()
+            if login not in kierownicy
+        }
+        pominieto_kierownikow = przed - len(po_loginie)
 
     pracownicy = (await db.execute(
         select(EmployeeDB).options(selectinload(EmployeeDB.site))
@@ -337,7 +370,9 @@ async def zbierz(db: AsyncSession, ruchy: list[Ruch]) -> dict:
             "with_device": zarejestrowanych,
             "not_registered": len(bez_rejestracji),
             "unknown": len(nieznani),
+            "managers_skipped": pominieto_kierownikow,
         },
+        "managers_excluded": exclude_managers,
         "not_registered": bez_rejestracji,
         "unknown": nieznani,
     }
@@ -419,6 +454,7 @@ async def _wczytaj(plik: UploadFile) -> list[Ruch]:
 
 @router.get("/wms/latest")
 async def wms_report_latest(
+    exclude_managers: bool = False,
     db: AsyncSession = Depends(get_db),
     user=Depends(require_admin),
 ):
@@ -434,7 +470,9 @@ async def wms_report_latest(
     if paczka is None:
         raise HTTPException(404, "Nie ma jeszcze żadnego importu z WMS")
 
-    raport = await zbierz(db, _ruchy_z_paczki(paczka))
+    raport = await zbierz(
+        db, _ruchy_z_paczki(paczka), exclude_managers=exclude_managers
+    )
     raport["import"] = {
         "received_at": _lokalnie(_aware(paczka.received_at)),
         "source": paczka.source,
@@ -455,11 +493,14 @@ def _ruchy_z_paczki(paczka: WmsImportDB) -> list[Ruch]:
 
 @router.get("/wms/latest.xlsx")
 async def wms_report_latest_xlsx(
+    exclude_managers: bool = False,
     db: AsyncSession = Depends(get_db),
     user=Depends(require_admin),
 ):
     """Ten sam plik, co przy wgrywaniu ręcznym — tylko z ostatniego importu."""
-    raport = await wms_report_latest(db=db, user=user)
+    raport = await wms_report_latest(
+        exclude_managers=exclude_managers, db=db, user=user
+    )
     nazwa = report_file_name(datetime.now(REPORT_TZ).date())
 
     return Response(
@@ -472,22 +513,24 @@ async def wms_report_latest_xlsx(
 @router.post("/wms")
 async def wms_report(
     file: UploadFile = File(...),
+    exclude_managers: bool = False,
     db: AsyncSession = Depends(get_db),
     user=Depends(require_admin),
 ):
     """Analiza wgranego eksportu z WMS. Okres wynika z pliku."""
-    return await zbierz(db, await _wczytaj(file))
+    return await zbierz(db, await _wczytaj(file), exclude_managers=exclude_managers)
 
 
 @router.post("/wms.xlsx")
 async def wms_report_xlsx(
     file: UploadFile = File(...),
+    exclude_managers: bool = False,
     db: AsyncSession = Depends(get_db),
     user=Depends(require_admin),
 ):
     """Ten sam wynik w pliku. Plik źródłowy wraca z przeglądarki drugi raz —
     nic nie trzymamy na serwerze, więc nie ma czego czyścić ani pilnować."""
-    raport = await zbierz(db, await _wczytaj(file))
+    raport = await zbierz(db, await _wczytaj(file), exclude_managers=exclude_managers)
     nazwa = report_file_name(datetime.now(REPORT_TZ).date())
 
     return Response(
