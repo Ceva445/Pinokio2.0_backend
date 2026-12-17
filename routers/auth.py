@@ -424,7 +424,7 @@ async def nfc_login_attempt(device_id: str, rfid: str, db: AsyncSession) -> dict
     if not wait or wait.get("result") is not None:
         return None   # ніхто не чекає, або відповідь уже лежить і чекає на браузер
 
-    def odmowa(message: str) -> dict:
+    def refuse(message: str) -> dict:
         nfc_wait_finish(device_id, {"ok": False, "message": message})
         session_log.event("nfc_login_failed", None, esp=device_id, powod=message)
         # unknown_rfid → читач пікне довго, так само як на невідому картку.
@@ -432,15 +432,15 @@ async def nfc_login_attempt(device_id: str, rfid: str, db: AsyncSession) -> dict
 
     user = await _user_by_card(db, rfid)
     if user is None:
-        return odmowa("Ta karta nie jest przypisana do żadnego konta")
+        return refuse("Ta karta nie jest przypisana do żadnego konta")
     if not user.is_active:
-        return odmowa(f"Konto {user.username} jest nieaktywne")
+        return refuse(f"Konto {user.username} jest nieaktywne")
     if user.role.value not in NFC_LOGIN_ROLES:
-        return odmowa(f"Konto {user.username} nie może logować się kartą")
+        return refuse(f"Konto {user.username} nie może logować się kartą")
 
     watcher = esp_watchers.get(device_id)
     if watcher and watcher.get("user_id") != user.id:
-        return odmowa(f"Urządzenie zajęte przez {watcher.get('username')}")
+        return refuse(f"Urządzenie zajęte przez {watcher.get('username')}")
 
     # Менеджер привʼязується до читача ексклюзивно, адмін — ні: так само, як
     # при вході логіном і паролем.

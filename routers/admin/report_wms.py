@@ -268,7 +268,7 @@ def mial_sprzet(okresy: list[tuple[datetime, datetime]], moment: datetime) -> bo
     return any(od <= moment <= do for od, do in okresy)
 
 
-async def loginy_kierownikow(db: AsyncSession) -> set[str]:
+async def manager_logins(db: AsyncSession) -> set[str]:
     """Loginy kont kierowników w Pinokio.
 
     Kierownik pracuje w WMS tak samo jak reszta, ale skanera dla siebie nie
@@ -279,10 +279,10 @@ async def loginy_kierownikow(db: AsyncSession) -> set[str]:
     czym człowiek zajmował się przy tej pracy, a nie czy dziś może się
     zalogować.
     """
-    loginy = (await db.execute(
+    logins = (await db.execute(
         select(UserDB.username).where(UserDB.role == UserRole.manager)
     )).scalars().all()
-    return {login.upper() for login in loginy if login}
+    return {login.upper() for login in logins if login}
 
 
 async def zbierz(
@@ -293,16 +293,16 @@ async def zbierz(
 
     # Odsiewamy po zgrupowaniu, przed liczeniem czegokolwiek — inaczej
     # kierownicy wpadliby i do "bez sprzętu", i do "nieznanych loginów".
-    pominieto_kierownikow = 0
+    managers_skipped = 0
     if exclude_managers:
-        kierownicy = await loginy_kierownikow(db)
-        przed = len(po_loginie)
+        managers = await manager_logins(db)
+        before_count = len(po_loginie)
         po_loginie = {
-            login: ruchy_loginu
-            for login, ruchy_loginu in po_loginie.items()
-            if login not in kierownicy
+            login: login_moves
+            for login, login_moves in po_loginie.items()
+            if login not in managers
         }
-        pominieto_kierownikow = przed - len(po_loginie)
+        managers_skipped = before_count - len(po_loginie)
 
     pracownicy = (await db.execute(
         select(EmployeeDB).options(selectinload(EmployeeDB.site))
@@ -370,7 +370,7 @@ async def zbierz(
             "with_device": zarejestrowanych,
             "not_registered": len(bez_rejestracji),
             "unknown": len(nieznani),
-            "managers_skipped": pominieto_kierownikow,
+            "managers_skipped": managers_skipped,
         },
         "managers_excluded": exclude_managers,
         "not_registered": bez_rejestracji,

@@ -93,6 +93,21 @@ let nfcNonce = null;
 let nfcTimer = null;
 let nfcDeadline = 0;
 
+// Кнопка має два стани: «почни чекати» і «скасуй». Про те, у якому вона зараз,
+// каже єдина ознака — чи живе вікно очікування.
+const NFC_LABEL_START = "Zaloguj się kartą NFC";
+const NFC_LABEL_CANCEL = "Anuluj logowanie kartą";
+
+function nfcIsWaiting() {
+    return nfcNonce !== null;
+}
+
+function nfcRefreshButton() {
+    if (!nfcToggle) return;
+    nfcToggle.textContent = nfcIsWaiting() ? NFC_LABEL_CANCEL : NFC_LABEL_START;
+    nfcToggle.classList.toggle("is-waiting", nfcIsWaiting());
+}
+
 function nfcShow(text, kind) {
     if (!nfcStatus) return;
     nfcStatus.textContent = text;
@@ -122,6 +137,7 @@ async function nfcCancel() {
     if (!nfcNonce) return;
     const nonce = nfcNonce;
     nfcNonce = null;
+    nfcRefreshButton();
     try {
         const body = new FormData();
         body.append("nonce", nonce);
@@ -134,6 +150,7 @@ async function nfcCancel() {
 async function nfcAfterLogin(data) {
     nfcStop();
     nfcNonce = null;
+    nfcRefreshButton();
     nfcShow(`Zalogowano ${data.username || ""} — przechodzę dalej…`, "success");
     location.href = data.must_change_password ? "/change-password" : "/";
 }
@@ -164,8 +181,8 @@ async function nfcPoll() {
     // jeszcze raz albo zalogować hasłem.
     nfcStop();
     nfcNonce = null;
+    nfcRefreshButton();
     nfcShow(data.message || "Czas na przyłożenie karty minął", "error");
-    if (nfcToggle) nfcToggle.checked = false;
     nfcSetPasswordMode(true);
 }
 
@@ -173,7 +190,6 @@ async function nfcStart() {
     const deviceId = nfcDeviceSelect ? nfcDeviceSelect.value : "";
     if (!deviceId) {
         nfcShow("Najpierw wybierz urządzenie", "error");
-        if (nfcToggle) nfcToggle.checked = false;
         return;
     }
 
@@ -185,30 +201,30 @@ async function nfcStart() {
 
         if (!res.ok) {
             nfcShow(data.detail || "Nie udało się włączyć logowania kartą", "error");
-            if (nfcToggle) nfcToggle.checked = false;
             return;
         }
 
         nfcNonce = data.nonce;
         nfcDeadline = Date.now() + (data.ttl || 60) * 1000;
+        nfcRefreshButton();
         nfcSetPasswordMode(false);
         nfcShow(`Przyłóż kartę do czytnika ${data.device_id}…`);
         nfcTimer = setInterval(nfcPoll, 1000);
         nfcPoll();
     } catch (e) {
         nfcShow("Błąd połączenia z serwerem", "error");
-        if (nfcToggle) nfcToggle.checked = false;
     }
 }
 
 if (nfcToggle) {
-    nfcToggle.addEventListener("change", async () => {
-        if (nfcToggle.checked) {
-            await nfcStart();
-        } else {
+    nfcToggle.addEventListener("click", async () => {
+        if (nfcIsWaiting()) {
             await nfcCancel();
+            nfcRefreshButton();
             nfcSetPasswordMode(true);
             nfcShow("");
+        } else {
+            await nfcStart();
         }
     });
 }
@@ -217,7 +233,7 @@ if (nfcToggle) {
 // входу, тож закриваємо його і відкриваємо нове.
 if (nfcDeviceSelect) {
     nfcDeviceSelect.addEventListener("change", async () => {
-        if (!nfcToggle || !nfcToggle.checked) return;
+        if (!nfcIsWaiting()) return;
         await nfcCancel();
         await nfcStart();
     });

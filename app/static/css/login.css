@@ -133,24 +133,29 @@
     color: #f1f5f9;
 }
 
-/* Вхід карткою: галочка і рядок стану під формою */
-.login-nfc-toggle {
-    display: flex;
-    align-items: center;
-    gap: .5rem;
-    margin: .2rem 0 .4rem;
-    cursor: pointer;
-    font-size: .95rem;
-    user-select: none;
+/* Вхід карткою: друга кнопка, помітно спокійніша за головну, щоб не
+   сперечатися з нею за увагу. Під час очікування стає тривожною — тоді вона
+   означає «скасувати», а читач у цей час не видає обладнання. */
+.login-form button.login-nfc-button {
+    background: transparent;
+    border: 1px solid #475569;
+    color: #cbd5e1;
+    font-weight: 500;
 }
 
-.login-nfc-toggle input {
-    width: auto;
-    margin: 0;
-    cursor: pointer;
+.login-form button.login-nfc-button:hover {
+    background: #334155;
+    border-color: #64748b;
+    box-shadow: none;
 }
 
-.login-nfc-toggle.is-disabled {
-    opacity: .5;
-    cursor: not-allowed;
+.login-form button.login-nfc-button.is-waiting {
+    background: linear-gradient(135deg, #f59e0b, #d97706);
+    border-color: transparent;
+    color: #1e293b;
+    font-weight: 600;
+}
+
+.login-form button.login-nfc-button.is-waiting:hover {
+    box-shadow: 0 6px 16px rgba(245, 158, 11, .35);
 }

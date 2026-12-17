@@ -18,10 +18,11 @@
             <option value="">— (admin) bez urządzenia —</option>
         </select>
 
-        <label id="nfcToggleLabel" class="login-nfc-toggle">
-            <input type="checkbox" id="nfcToggle">
+        {# Przycisk, nie ptaszek: przy czytniku stoi się z kartą w ręku, a nie
+           z myszką. Jedno kliknięcie zaczyna czekanie, drugie je odwołuje. #}
+        <button type="button" id="nfcToggle" class="login-nfc-button">
             Zaloguj się kartą NFC
-        </label>
+        </button>
 
         <div id="nfcStatus" class="login-notice" style="display:none;"></div>
 
