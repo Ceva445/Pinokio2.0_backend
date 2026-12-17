@@ -51,6 +51,11 @@ registration_manager = RegistrationManager(timeout_seconds=7)
 esp_allowed_users: dict[str, set[int]] = {}
 # --- Вибір ESP при логіні (ексклюзивна прив'язка, тільки менеджери) ---
 esp_watchers: dict[str, dict] = {}   # device_id → {"user_id", "username", "token"}
+# --- Вхід карткою: читач, який ЗАРАЗ чекає на картку замість клавіатури ---
+# Одне вікно на читач. Поки воно відкрите, прикладена картка йде на вхід, а не
+# на видачу — тож вікно свідомо коротке і його можна скасувати.
+nfc_login_waits: dict[str, dict] = {}   # device_id → {"nonce", "opened_at", "result"}
+NFC_LOGIN_TTL_SECONDS = 60
 revoked_tokens: set[str] = set()     # токени, «виловлені» на закритті вкладки (WS-розрив)
 # Розрив WS ≠ закриття вкладки (reload/перехід теж рвуть сокет), тому логаут
 # відкладаємо: якщо той самий токен перепідключився за LOGOUT_GRACE_SECONDS —
@@ -397,6 +402,62 @@ def release_esp_for_token(token: str) -> str | None:
 
 def esp_watcher_of(device_id: str) -> dict | None:
     return esp_watchers.get(device_id)
+
+
+# ===============================
+# ВХІД КАРТКОЮ (очікування на читачі)
+# ===============================
+def _nfc_wait_expired(wait: dict) -> bool:
+    from datetime import datetime, timezone
+
+    opened = wait.get("opened_at")
+    if not opened:
+        return True
+    return (datetime.now(timezone.utc) - opened).total_seconds() > NFC_LOGIN_TTL_SECONDS
+
+
+def nfc_wait_sweep() -> None:
+    """Прибрати прострочені вікна. Кличеться перед кожним читанням: інакше
+    забуте вікно тримало б читач у режимі входу до перезапуску сервера."""
+    for device_id in [d for d, w in nfc_login_waits.items() if _nfc_wait_expired(w)]:
+        nfc_login_waits.pop(device_id, None)
+        logger.info("NFC login: okno dla %s wygaslo", device_id)
+
+
+def nfc_wait_open(device_id: str, nonce: str) -> None:
+    from datetime import datetime, timezone
+
+    nfc_login_waits[device_id] = {
+        "nonce": nonce,
+        "opened_at": datetime.now(timezone.utc),
+        "result": None,
+    }
+    logger.info("NFC login: czekamy na karte na %s", device_id)
+
+
+def nfc_wait_of(device_id: str) -> dict | None:
+    nfc_wait_sweep()
+    return nfc_login_waits.get(device_id)
+
+
+def nfc_wait_by_nonce(nonce: str) -> tuple[str | None, dict | None]:
+    nfc_wait_sweep()
+    for device_id, wait in nfc_login_waits.items():
+        if wait.get("nonce") == nonce:
+            return device_id, wait
+    return None, None
+
+
+def nfc_wait_finish(device_id: str, result: dict) -> None:
+    """Покласти наслідок прикладання картки. Вікно лишається, поки по нього не
+    прийде браузер — інакше людина не побачила б ні успіху, ні причини відмови."""
+    wait = nfc_login_waits.get(device_id)
+    if wait is not None:
+        wait["result"] = result
+
+
+def nfc_wait_close(device_id: str) -> None:
+    nfc_login_waits.pop(device_id, None)
 
 
 def note_user_request(token: str | None, path: str | None) -> None:

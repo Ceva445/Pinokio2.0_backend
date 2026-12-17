@@ -74,3 +74,154 @@ document.getElementById("loginForm").onsubmit = async e => {
     } catch (e) {}
     alert(msg);
 };
+
+// ===========================================================================
+// Вхід карткою NFC
+// ===========================================================================
+// Прошивка читача не знає про цей режим нічого: він шле звичайний скан, а
+// сервер перехоплює його лише тоді, коли саме цей читач чекає на картку.
+// Тому вікно очікування треба чесно закривати — поки воно відкрите, читач не
+// видає обладнання.
+const nfcToggle = document.getElementById("nfcToggle");
+const nfcStatus = document.getElementById("nfcStatus");
+const nfcDeviceSelect = document.getElementById("deviceSelect");
+const nfcUsername = document.getElementById("usernameInput");
+const nfcPassword = document.getElementById("passwordInput");
+const nfcSubmit = document.getElementById("loginSubmit");
+
+let nfcNonce = null;
+let nfcTimer = null;
+let nfcDeadline = 0;
+
+function nfcShow(text, kind) {
+    if (!nfcStatus) return;
+    nfcStatus.textContent = text;
+    nfcStatus.className = kind ? `login-notice ${kind}` : "login-notice";
+    nfcStatus.style.display = text ? "block" : "none";
+}
+
+// Поля логіну при вході карткою не потрібні — але required на схованому полі
+// не дає відправити форму взагалі, тому знімаємо його разом із приховуванням.
+function nfcSetPasswordMode(on) {
+    for (const el of [nfcUsername, nfcPassword]) {
+        if (!el) continue;
+        el.required = on;
+        el.style.display = on ? "" : "none";
+        if (!on) el.value = "";
+    }
+    if (nfcSubmit) nfcSubmit.style.display = on ? "" : "none";
+}
+
+function nfcStop() {
+    if (nfcTimer) clearInterval(nfcTimer);
+    nfcTimer = null;
+}
+
+async function nfcCancel() {
+    nfcStop();
+    if (!nfcNonce) return;
+    const nonce = nfcNonce;
+    nfcNonce = null;
+    try {
+        const body = new FormData();
+        body.append("nonce", nonce);
+        await fetch("/auth/nfc-login/cancel", { method: "POST", body, keepalive: true });
+    } catch (e) {
+        // Сервер і сам закриє вікно за хвилину — це лише ввічливість.
+    }
+}
+
+async function nfcAfterLogin(data) {
+    nfcStop();
+    nfcNonce = null;
+    nfcShow(`Zalogowano ${data.username || ""} — przechodzę dalej…`, "success");
+    location.href = data.must_change_password ? "/change-password" : "/";
+}
+
+async function nfcPoll() {
+    if (!nfcNonce) return;
+    let data;
+    try {
+        const res = await fetch(`/auth/nfc-login/poll?nonce=${encodeURIComponent(nfcNonce)}`,
+                                { credentials: "include" });
+        data = await res.json();
+    } catch (e) {
+        return;   // мережа мигнула — спробуємо на наступному тику
+    }
+
+    if (data.status === "waiting") {
+        const left = Math.max(0, Math.ceil((nfcDeadline - Date.now()) / 1000));
+        nfcShow(`Przyłóż kartę do czytnika ${data.device_id} — pozostało ${left}s`);
+        return;
+    }
+
+    if (data.status === "ok") {
+        await nfcAfterLogin(data);
+        return;
+    }
+
+    // expired albo error — wracamy do stanu wyjściowego, żeby dało się spróbować
+    // jeszcze raz albo zalogować hasłem.
+    nfcStop();
+    nfcNonce = null;
+    nfcShow(data.message || "Czas na przyłożenie karty minął", "error");
+    if (nfcToggle) nfcToggle.checked = false;
+    nfcSetPasswordMode(true);
+}
+
+async function nfcStart() {
+    const deviceId = nfcDeviceSelect ? nfcDeviceSelect.value : "";
+    if (!deviceId) {
+        nfcShow("Najpierw wybierz urządzenie", "error");
+        if (nfcToggle) nfcToggle.checked = false;
+        return;
+    }
+
+    try {
+        const body = new FormData();
+        body.append("device_id", deviceId);
+        const res = await fetch("/auth/nfc-login/start", { method: "POST", body });
+        const data = await res.json();
+
+        if (!res.ok) {
+            nfcShow(data.detail || "Nie udało się włączyć logowania kartą", "error");
+            if (nfcToggle) nfcToggle.checked = false;
+            return;
+        }
+
+        nfcNonce = data.nonce;
+        nfcDeadline = Date.now() + (data.ttl || 60) * 1000;
+        nfcSetPasswordMode(false);
+        nfcShow(`Przyłóż kartę do czytnika ${data.device_id}…`);
+        nfcTimer = setInterval(nfcPoll, 1000);
+        nfcPoll();
+    } catch (e) {
+        nfcShow("Błąd połączenia z serwerem", "error");
+        if (nfcToggle) nfcToggle.checked = false;
+    }
+}
+
+if (nfcToggle) {
+    nfcToggle.addEventListener("change", async () => {
+        if (nfcToggle.checked) {
+            await nfcStart();
+        } else {
+            await nfcCancel();
+            nfcSetPasswordMode(true);
+            nfcShow("");
+        }
+    });
+}
+
+// Зміна читача під час очікування: старе вікно тримало б чужий читач у режимі
+// входу, тож закриваємо його і відкриваємо нове.
+if (nfcDeviceSelect) {
+    nfcDeviceSelect.addEventListener("change", async () => {
+        if (!nfcToggle || !nfcToggle.checked) return;
+        await nfcCancel();
+        await nfcStart();
+    });
+}
+
+// Пішли зі сторінки — читач має одразу вернутися до видачі.
+window.addEventListener("pagehide", () => { nfcCancel(); });

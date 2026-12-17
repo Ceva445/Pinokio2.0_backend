@@ -133,6 +133,26 @@ async def process_rfid(
     from app.main import registration_manager, esp_allowed_users
 
     device = devices.update_device_data(device_id, data)
+
+    # Вхід карткою: якщо цей читач ЗАРАЗ чекає на картку замість клавіатури,
+    # прикладання йде на вхід, а не на видачу. Вікно відкриває сам менеджер з
+    # екрана логіну, живе воно хвилину і скасовується — тож звичайна робота
+    # читача не змінюється ніяк, поки ніхто на нього не чекає.
+    if data.get("rfid"):
+        from routers.auth import nfc_login_attempt
+
+        odpowiedz = await nfc_login_attempt(device_id, data["rfid"], db)
+        if odpowiedz is not None:
+            await manager.broadcast_device_data(
+                device_id,
+                {
+                    "type": f"registration_status{event_suffix}",
+                    "device_id": device_id,
+                    "status": odpowiedz["status"],
+                    "message": odpowiedz["message"],
+                },
+            )
+            return odpowiedz
     # Broadcast ESP data
     if device.latest_data:
         await manager.broadcast_device_data(

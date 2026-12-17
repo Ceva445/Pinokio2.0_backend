@@ -1,4 +1,6 @@
 """Маршрути для автентифікації користувачів"""
+import secrets
+
 from fastapi import APIRouter, Depends, HTTPException, status, Form, Request, Response
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,6 +12,7 @@ from db.session import get_db
 from schemas.user import UserCreate, UserOut, Token, UserUpdate
 from schemas.user import PasswordChange
 from models.db_user import UserDB, UserRole
+from models.db_employee import EmployeeDB
 from managers.auth_manager import auth_manager, ACCESS_TOKEN_EXPIRE_MINUTES
 from managers.config_manager import config_manager
 from managers import session_log
@@ -233,35 +236,9 @@ async def login_form(
         if watcher and watcher.get("user_id") != user.id:
             raise HTTPException(status.HTTP_409_CONFLICT, f"Urządzenie zajęte przez {watcher.get('username')}")
 
-    # Термін сесії бере з адмінки (system_config.access_token_expire_minutes).
-    # Раніше тут стояло жорстке timedelta(hours=12): поле в «Konfiguracja systemu»
-    # малювалося, адмін його зберігав, а логін далі видавав свої 12 годин.
-    cfg = await config_manager.get_config(db)
-    minuty = int(cfg.get("access_token_expire_minutes") or 0)
-    if minuty <= 0:
-        minuty = ACCESS_TOKEN_EXPIRE_MINUTES
-
-    access_token = auth_manager.create_access_token(
-        data={"sub": user.username},
-        expires_delta=timedelta(minutes=minuty)
+    access_token = await issue_session(
+        db, user, device_id=device_id, binds_reader=binds_reader
     )
-
-    user_dict = {
-        "id": user.id,
-        "username": user.username,
-        "first_name": user.first_name,
-        "last_name": user.last_name,
-        "role": user.role.value,
-        "is_active": user.is_active,
-        "must_change_password": user.must_change_password
-    }
-    auth_manager.add_session(access_token, user_dict)
-
-    if binds_reader:
-        bind_esp(device_id, user_dict, access_token)
-
-    session_log.event("login", access_token, user=user.username,
-                      role=user.role.value, esp=device_id or None)
 
     response.set_cookie(
         key="access_token",
@@ -363,6 +340,207 @@ async def change_password(
     # inaczej /auth/me dalej odsyłałby na ekran zmiany hasła
     current_user["must_change_password"] = False
 
+    return {"status": "ok"}
+
+
+async def issue_session(
+    db: AsyncSession,
+    user,
+    *,
+    device_id: str = "",
+    binds_reader: bool = False,
+    via_card: bool = False,
+) -> str:
+    """Видати токен і підняти сесію. Спільне для входу паролем і карткою.
+
+    Винесено з самого логіну, щоб вхід карткою не був другою, паралельною
+    реалізацією того самого: термін сесії з адмінки, запис у памʼять сесій,
+    ексклюзивна привʼязка читача і рядок у журналі — усе в одному місці.
+    """
+    from app.main import bind_esp
+
+    # Термін сесії бере з адмінки (system_config.access_token_expire_minutes).
+    # Раніше тут стояло жорстке timedelta(hours=12): поле в «Konfiguracja systemu»
+    # малювалося, адмін його зберігав, а логін далі видавав свої 12 годин.
+    cfg = await config_manager.get_config(db)
+    minuty = int(cfg.get("access_token_expire_minutes") or 0)
+    if minuty <= 0:
+        minuty = ACCESS_TOKEN_EXPIRE_MINUTES
+
+    access_token = auth_manager.create_access_token(
+        data={"sub": user.username},
+        expires_delta=timedelta(minutes=minuty)
+    )
+
+    user_dict = {
+        "id": user.id,
+        "username": user.username,
+        "first_name": user.first_name,
+        "last_name": user.last_name,
+        "role": user.role.value,
+        "is_active": user.is_active,
+        "must_change_password": user.must_change_password
+    }
+    auth_manager.add_session(access_token, user_dict)
+
+    if binds_reader:
+        bind_esp(device_id, user_dict, access_token)
+
+    session_log.event("login", access_token, user=user.username,
+                      role=user.role.value, esp=device_id or None,
+                      metoda="karta" if via_card else None)
+    return access_token
+
+
+# ===============================
+# ВХІД КАРТКОЮ (NFC)
+# ===============================
+# Картки менеджерів приходять із WMS у таблицю employees, а облікові записи
+# живуть в users. Спільний ключ — логін WMS: users.username == employees.wms_login.
+# Окремого поля для картки в users немає і не треба: імпорт WMS і так тримає
+# rfid у employees, тож вхід карткою працює рівно для тих, кому картку видали.
+NFC_LOGIN_ROLES = (UserRole.manager.value, UserRole.admin.value)
+
+
+async def _user_by_card(db: AsyncSession, rfid: str) -> UserDB | None:
+    stmt = (
+        select(UserDB)
+        .join(EmployeeDB, EmployeeDB.wms_login == UserDB.username)
+        .where(EmployeeDB.rfid == rfid)
+        .limit(1)
+    )
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def nfc_login_attempt(device_id: str, rfid: str, db: AsyncSession) -> dict | None:
+    """Прикладена картка на читачі, який чекає на вхід.
+
+    Повертає відповідь для ESP (вона ж вирішує, як пікне читач) або None, якщо
+    вікна очікування немає — тоді скан має йти звичайним шляхом, на видачу.
+    """
+    from app.main import esp_watchers, nfc_wait_finish, nfc_wait_of
+
+    wait = nfc_wait_of(device_id)
+    if not wait or wait.get("result") is not None:
+        return None   # ніхто не чекає, або відповідь уже лежить і чекає на браузер
+
+    def odmowa(message: str) -> dict:
+        nfc_wait_finish(device_id, {"ok": False, "message": message})
+        session_log.event("nfc_login_failed", None, esp=device_id, powod=message)
+        # unknown_rfid → читач пікне довго, так само як на невідому картку.
+        return {"status": "error", "message": message, "code": "unknown_rfid"}
+
+    user = await _user_by_card(db, rfid)
+    if user is None:
+        return odmowa("Ta karta nie jest przypisana do żadnego konta")
+    if not user.is_active:
+        return odmowa(f"Konto {user.username} jest nieaktywne")
+    if user.role.value not in NFC_LOGIN_ROLES:
+        return odmowa(f"Konto {user.username} nie może logować się kartą")
+
+    watcher = esp_watchers.get(device_id)
+    if watcher and watcher.get("user_id") != user.id:
+        return odmowa(f"Urządzenie zajęte przez {watcher.get('username')}")
+
+    # Менеджер привʼязується до читача ексклюзивно, адмін — ні: так само, як
+    # при вході логіном і паролем.
+    binds_reader = user.role.value == UserRole.manager.value
+    token = await issue_session(
+        db, user, device_id=device_id, binds_reader=binds_reader, via_card=True
+    )
+    nfc_wait_finish(device_id, {
+        "ok": True,
+        "token": token,
+        "username": user.username,
+        "must_change_password": user.must_change_password,
+    })
+    return {
+        "status": "success",
+        "message": f"Zalogowano {user.username}",
+        "code": "nfc_login_ok",
+    }
+
+
+@router.post("/nfc-login/start")
+async def nfc_login_start(
+    device_id: str = Form(...),
+    db: AsyncSession = Depends(get_db),
+):
+    """Відкрити на читачі вікно очікування картки. Публічно — це ще до входу."""
+    from app.main import (
+        NFC_LOGIN_TTL_SECONDS,
+        device_manager,
+        esp_watchers,
+        nfc_wait_of,
+        nfc_wait_open,
+    )
+
+    device_id = (device_id or "").strip()
+    if not device_id:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Wybierz urządzenie ESP")
+
+    dev = device_manager.get_device(device_id)
+    if not dev or not dev.is_online:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "Wybrane urządzenie jest niedostępne (offline)"
+        )
+
+    watcher = esp_watchers.get(device_id)
+    if watcher:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, f"Urządzenie zajęte przez {watcher.get('username')}"
+        )
+    if nfc_wait_of(device_id):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, "Ktoś już czeka na kartę przy tym czytniku"
+        )
+
+    nonce = secrets.token_urlsafe(16)
+    nfc_wait_open(device_id, nonce)
+    return {"nonce": nonce, "device_id": device_id, "ttl": NFC_LOGIN_TTL_SECONDS}
+
+
+@router.get("/nfc-login/poll")
+async def nfc_login_poll(nonce: str, response: Response):
+    """Чи приклали вже картку. Вікно закривається щойно відповідь забрали."""
+    from app.main import nfc_wait_by_nonce, nfc_wait_close
+
+    device_id, wait = nfc_wait_by_nonce(nonce)
+    if not wait:
+        return {"status": "expired"}
+
+    result = wait.get("result")
+    if result is None:
+        return {"status": "waiting", "device_id": device_id}
+
+    nfc_wait_close(device_id)
+    if not result.get("ok"):
+        return {"status": "error", "message": result.get("message")}
+
+    # Те саме куки, що й при звичайному вході — далі все працює як завжди.
+    response.set_cookie(
+        key="access_token",
+        value=result["token"],
+        httponly=True,
+        samesite="lax",
+    )
+    return {
+        "status": "ok",
+        "access_token": result["token"],
+        "token_type": "bearer",
+        "username": result.get("username"),
+        "must_change_password": result.get("must_change_password", False),
+    }
+
+
+@router.post("/nfc-login/cancel")
+async def nfc_login_cancel(nonce: str = Form(...)):
+    """Зняли галочку або пішли зі сторінки — читач вертається до видачі."""
+    from app.main import nfc_wait_by_nonce, nfc_wait_close
+
+    device_id, wait = nfc_wait_by_nonce(nonce)
+    if wait:
+        nfc_wait_close(device_id)
     return {"status": "ok"}
 
 
