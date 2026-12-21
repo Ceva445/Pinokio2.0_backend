@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include <cstdint>
+#include <map>
 
 #include "mocks/Arduino.h"
 #include "mocks/WiFi.h"
@@ -11,6 +12,7 @@
 #include "mocks/Wire.h"
 #include "mocks/SPI.h"
 #include "mocks/SD.h"
+#include "mocks/WebServer.h"
 #include "mocks/HTTPClient.h"
 #include "mocks/HTTPUpdate.h"
 #include "mocks/esp_wifi.h"
@@ -39,6 +41,14 @@ void serverUp();
 void serverDown();
 void serverReply(const char* json, unsigned long afterMs = 120);
 
+// --- сервісний режим -------------------------------------------------------
+// Запит до міні-сервера плати. Повертає тіло відповіді (порожнє, якщо
+// сервер не піднятий або нічого не відповів).
+std::string httpGet(const char* path);
+std::string httpPost(const char* path,
+                     const std::map<std::string, std::string>& args = {});
+int lastHttpCode();
+
 // --- журнал ----------------------------------------------------------------
 std::vector<std::string> log();
 int logCount(const char* needle);
@@ -50,9 +60,17 @@ std::vector<int> beepPattern();            // тривалості всіх си
 
 void resetMocks();
 
+// Версія прошивки, як її бачить сама прошивка. Тести порівнюють із нею, а не
+// з вписаним числом: інакше кожне підняття версії ламало б тести про OTA, бо
+// «та сама версія» і «новіша» міняються місцями.
+std::string firmwareVersion();
+std::string nextFirmwareVersion();   // та сама, але з +1 на останній цифрі
+
 }  // namespace fw
 
 // Глобалки прошивки, які перевіряють тести.
+extern bool serviceMode;
+extern String serviceCards;
 extern bool nfcReady;
 extern bool wsConnected;
 extern uint8_t nfcBootFailures;
@@ -73,6 +91,9 @@ String rssiHistoryLine();
 String fetchServerVersion();
 void loadConfigFromSD();
 void recoverI2cBus();
+bool isServiceCard(const String& uid);
+String normalizeCardList(const String& raw);
+int serviceCardCount();
 
 // --- крихітний тестовий фреймворк ------------------------------------------
 namespace tf {

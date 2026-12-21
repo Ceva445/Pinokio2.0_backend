@@ -125,6 +125,12 @@ class String {
     size_t r = s.find(needle, (size_t) from);
     return r == std::string::npos ? -1 : (int) r;
   }
+  int indexOf(const String& needle, int from = 0) const {
+    return indexOf(needle.s.c_str(), from);
+  }
+  // Справжній Arduino-String індексується як масив; поза межами віддає 0.
+  char operator[](unsigned int i) const { return i < s.size() ? s[i] : '\0'; }
+  char charAt(unsigned int i) const { return (*this)[i]; }
   bool startsWith(const char* prefix) const { return s.rfind(prefix, 0) == 0; }
   String substring(int from) const {
     if (from < 0 || (size_t) from >= s.size()) return String();

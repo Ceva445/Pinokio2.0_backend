@@ -21,6 +21,13 @@ struct WiFiEventInfo_t {
 
 typedef void (*WiFiEventCb)(WiFiEvent_t, WiFiEventInfo_t);
 
+// Режими радіо. Прошивці потрібен лише WIFI_AP — сервісний режим.
+typedef int wifi_mode_t;
+#define WIFI_OFF    0
+#define WIFI_STA    1
+#define WIFI_AP     2
+#define WIFI_AP_STA 3
+
 class IPAddress {
  public:
   uint8_t o[4] = {0, 0, 0, 0};
@@ -59,6 +66,12 @@ struct WifiState {
   bool tcpOpen = true;
   unsigned long tcpDelayMs = 30;
   WiFiEventCb eventCb = nullptr;
+  // Точка доступу сервісного режиму.
+  int mode = WIFI_STA;
+  bool apUp = false;
+  bool apFails = false;              // тест може відмовити softAP
+  std::string apSsid;
+  std::string apPass;
 };
 extern WifiState wifi;
 
@@ -74,9 +87,21 @@ class WiFiClass {
   wl_status_t begin(const char* ssid, const char* pass, int32_t = 0,
                     const uint8_t* = nullptr, bool tryConnect = true);
 
-  void disconnect() {
+  void disconnect(bool wifiOff = false) {
     hw::wifi.disconnectCalls++;
     hw::wifi.connecting = false;   // esp_wifi_disconnect() виводить зі стану
+    if (wifiOff) hw::wifi.status = WL_DISCONNECTED;
+  }
+  bool mode(wifi_mode_t m) { hw::wifi.mode = m; return true; }
+  bool softAP(const char* ssid, const char* pass) {
+    if (hw::wifi.apFails) return false;
+    hw::wifi.apUp = true;
+    hw::wifi.apSsid = ssid ? ssid : "";
+    hw::wifi.apPass = pass ? pass : "";
+    return true;
+  }
+  IPAddress softAPIP() const {
+    return hw::wifi.apUp ? IPAddress(192, 168, 4, 1) : IPAddress();
   }
   void setSleep(bool off) { hw::wifi.sleepDisabled = !off; }
 

@@ -289,14 +289,14 @@ TEST(an_empty_config_file_is_reported_as_empty) {
 // 7. OTA
 // ===========================================================================
 TEST(ota_does_not_download_anything_when_versions_match) {
-  hw::http.body = "{\"version\":\"1.0.10\"}";
+  hw::http.body = "{\"version\":\"" + firmwareVersion() + "\"}";
   bootHealthy();
   run(6UL * 60UL * 1000UL);
 
   CHECK_MSG(!hw::http.requestedUrls.empty(), "про версію навіть не спитали");
   CHECK_MSG(hw::ota.downloads.empty(),
             "версії збігаються, а образ усе одно тягнули");
-  CHECK_LOG("OTA sprawdzenie: serwer 1.0.10");
+  CHECK_LOG(("OTA sprawdzenie: serwer " + firmwareVersion()).c_str());
 }
 
 TEST(ota_is_postponed_when_memory_is_tight) {
@@ -310,13 +310,14 @@ TEST(ota_is_postponed_when_memory_is_tight) {
 }
 
 TEST(a_newer_version_on_the_server_starts_the_download) {
-  hw::http.body = "{\"version\":\"1.0.11\"}";
+  hw::http.body = "{\"version\":\"" + nextFirmwareVersion() + "\"}";
   hw::ota.downloadMs = 1000;
   bootHealthy();
   run(6UL * 60UL * 1000UL);
 
   CHECK_MSG(!hw::ota.downloads.empty(), "нова версія на сервері, а завантаження немає");
-  CHECK_LOG("OTA aktualizacja 1.0.10 -> 1.0.11");
+  CHECK_LOG(("OTA aktualizacja " + firmwareVersion() + " -> "
+             + nextFirmwareVersion()).c_str());
 }
 
 TEST(the_version_field_is_parsed_from_the_answer) {
@@ -455,7 +456,7 @@ TEST(the_log_survives_a_long_outage_without_flooding) {
 // ===========================================================================
 TEST(the_first_log_line_describes_the_board) {
   bootHealthy();
-  CHECK_LOG("=== START 1.0.10");
+  CHECK_LOG(("=== START " + firmwareVersion()).c_str());
   CHECK_LOG("powod restartu");
   CHECK_LOG("START siec:");
   CHECK_MSG(logFind("START siec:").find("haslo") != std::string::npos,
@@ -516,7 +517,7 @@ TEST(the_board_names_itself_when_asking_about_a_version) {
 
 TEST(the_board_names_itself_when_downloading_the_image) {
   hw::sd.files["/config.txt"] = "DEVICE_ID=E-7\n";
-  hw::http.body = "{\"version\":\"1.0.11\"}";
+  hw::http.body = "{\"version\":\"" + nextFirmwareVersion() + "\"}";
   hw::ota.downloadMs = 1000;
   bootHealthy();
   run(6UL * 60UL * 1000UL);
@@ -539,4 +540,396 @@ TEST(a_null_version_means_nothing_is_assigned_and_stays_quiet) {
   CHECK_NO_LOG("OTA aktualizacja");
   // Це не збій звʼязку, тож і скаржитись у лог нема на що.
   CHECK_NO_LOG("OTA pytanie o wersje nieudane");
+}
+
+
+// ===========================================================================
+// 11. Сервісний режим
+// ===========================================================================
+// Тут перевіряється головне рішення цієї функції: ключем від плати є картка
+// плюс фізична присутність поруч, а не доступ до мережі. Через це список
+// карток плата звіряє офлайн, а панель висить на її власній точці доступу.
+
+static const char* SERVICE_FRAME =
+    "{\"type\":\"service_cards\",\"cards\":[\"4A:E0:A7:9A\",\"11:22:33:44\"]}";
+
+// Прикладання картки двічі — як це робить технік.
+static void tapTwice(const char* uid) {
+  tapCard(uid);
+  run(2000);                    // довше за SERVICE_TAP_DEBOUNCE_MS
+  tapCard(uid);
+  run(2000);
+}
+
+static void bootWithServiceCard() {
+  bootHealthy();
+  serverReply(SERVICE_FRAME, 10);
+  run(1000);
+}
+
+TEST(the_card_list_from_the_server_is_remembered) {
+  bootWithServiceCard();
+
+  CHECK_MSG(isServiceCard("4A:E0:A7:9A"), "картки з фрейму немає в списку");
+  CHECK_MSG(isServiceCard("11:22:33:44"), "другої картки з фрейму немає");
+  CHECK_EQ(serviceCardCount(), 2);
+  // Копія мусить лежати на SD: без неї режим був би недоступний саме тоді,
+  // коли найпотрібніший — при мертвій мережі.
+  CHECK_MSG(hw::sd.files.count("/service_cards.txt") == 1,
+            "список не записано на картку");
+}
+
+TEST(the_list_is_not_rewritten_when_it_did_not_change) {
+  // Список приїжджає при КОЖНОМУ підключенні читача, тобто десятки разів на
+  // добу. Переписувати через це блок флешу — спосіб угробити картку.
+  bootWithServiceCard();
+  int writesAfterFirst = hw::sd.writes;
+
+  serverReply(SERVICE_FRAME, 10);
+  run(1000);
+
+  CHECK_MSG(hw::sd.writes == writesAfterFirst,
+            "той самий список переписали на картку ще раз");
+}
+
+TEST(the_remembered_list_works_without_the_server) {
+  hw::sd.files["/service_cards.txt"] = "\"4A:E0:A7:9A\"";
+  wifiDown(8);
+  serverDown();
+  boot();
+  run(2000);
+
+  CHECK_MSG(isServiceCard("4A:E0:A7:9A"),
+            "без мережі плата забула сервісну картку - режим недоступний");
+}
+
+TEST(cards_written_by_hand_stay_valid) {
+  // Запасний ключ у config.txt лишається дійсним навіть тоді, коли сервер
+  // прислав свій список: це об'єднання, а не заміна.
+  hw::sd.files["/config.txt"] = "SERVICE_CARDS=AA:BB:CC:DD\n";
+  bootWithServiceCard();
+
+  CHECK_MSG(isServiceCard("AA:BB:CC:DD"), "картку з config.txt загубили");
+  CHECK_MSG(isServiceCard("4A:E0:A7:9A"), "картку з сервера загубили");
+}
+
+TEST(any_card_from_the_list_opens_the_mode) {
+  // Сенс кількох карток: загублена картка не має замикати плату. Отже в режим
+  // мусить заходити БУДЬ-ЯКА з них, а не лише перша в списку.
+  bootWithServiceCard();
+  tapTwice("11:22:33:44");
+
+  CHECK_MSG(serviceMode, "druga karta z listy nie otwiera trybu serwisowego");
+  CHECK_MSG(hw::wifi.apUp, "мережа сервісу не піднялась");
+}
+
+TEST(several_handwritten_cards_are_all_valid) {
+  // Запасні ключі в config.txt теж мають бути списком, а не одним номером:
+  // інакше «запас» зводиться до тієї самої єдиної картки.
+  hw::sd.files["/config.txt"] =
+      "SERVICE_CARDS=AA:BB:CC:DD, 11:22:33:44,55:66:77:88\n";
+  bootHealthy();
+  run(1000);
+
+  CHECK_MSG(isServiceCard("AA:BB:CC:DD"), "перший запасний ключ загубили");
+  CHECK_MSG(isServiceCard("11:22:33:44"), "ключ після пробілу загубили");
+  CHECK_MSG(isServiceCard("55:66:77:88"), "останній запасний ключ загубили");
+  CHECK_EQ(serviceCardCount(), 3);
+}
+
+TEST(comments_in_the_config_do_not_break_the_cards) {
+  // Шаблон config.txt, який їде разом із платою, має рядки-коментарі й
+  // порожні значення. Плата мусить їх просто пропустити, а не вирішити, що
+  // ключ називається "# Karty serwisowe".
+  hw::sd.files["/config.txt"] =
+      "# Karty serwisowe\n"
+      "SERVICE_CARDS=AA:BB:CC:DD\n"
+      "\n"
+      "# haslo\n"
+      "SERVICE_AP_PASS=\n";
+  bootHealthy();
+  run(1000);
+
+  CHECK_MSG(isServiceCard("AA:BB:CC:DD"), "ключ з config.txt з коментарями загубили");
+  CHECK_EQ(serviceCardCount(), 1);
+  // Порожнє значення не має підняти відкриту мережу: воно відкидається як
+  // закоротке, і лишається вшите.
+  tapTwice("AA:BB:CC:DD");
+  CHECK_MSG(hw::wifi.apPass.length() >= 8, "siec serwisowa stanela bez hasla");
+}
+
+TEST(an_empty_list_from_the_server_leaves_the_handwritten_ones) {
+  hw::sd.files["/config.txt"] = "SERVICE_CARDS=AA:BB:CC:DD\n";
+  bootHealthy();
+  serverReply("{\"type\":\"service_cards\",\"cards\":[]}", 10);
+  run(1000);
+
+  CHECK_MSG(!isServiceCard("4A:E0:A7:9A"), "знята картка далі діє");
+  CHECK_MSG(isServiceCard("AA:BB:CC:DD"),
+            "порожній список із сервера забрав запасний ключ з config.txt");
+}
+
+TEST(the_card_list_is_normalized) {
+  CHECK_MSG(normalizeCardList("4a:e0:a7:9a") == ";4A:E0:A7:9A;",
+            "малі літери мали піти у великі");
+  // Той самий ключ міг прийти і з сервера, і з config.txt.
+  CHECK_MSG(normalizeCardList("AA:BB,AA:BB") == ";AA:BB;", "дублікат лишився");
+  CHECK_EQ((int) normalizeCardList("").length(), 0);
+  CHECK_EQ((int) normalizeCardList(" , , ").length(), 0);
+}
+
+TEST(a_card_outside_the_list_goes_to_the_server_as_usual) {
+  // Найважливіше: поки картка не в списку, читач працює точно як раніше.
+  bootWithServiceCard();
+  tapTwice("55:66:77:88");
+
+  CHECK_MSG(sentRfidFrames() > 0, "звичайну картку перестали слати на сервер");
+  CHECK_MSG(!serviceMode, "звичайна картка не має вмикати сервіс");
+}
+
+TEST(one_tap_only_arms_the_mode) {
+  bootWithServiceCard();
+  tapCard("4A:E0:A7:9A");
+  run(2000);
+
+  CHECK_MSG(!serviceMode, "одне прикладання не має вмикати сервіс");
+  CHECK_MSG(!hw::wifi.apUp, "мережа серверу піднялась передчасно");
+  CHECK_LOG("przyloz jeszcze raz");
+  // І на сервер вона все одно не їде.
+  CHECK_EQ(sentRfidFrames(), 0);
+}
+
+TEST(two_taps_enter_service_mode) {
+  bootWithServiceCard();
+  tapTwice("4A:E0:A7:9A");
+
+  CHECK_MSG(serviceMode, "двох прикладань не вистачило");
+  CHECK_MSG(hw::wifi.apUp, "точки доступу немає - панель нікому не показати");
+  CHECK_MSG(hw::wifi.mode == WIFI_AP, "радіо лишилось у режимі станції");
+  CHECK_MSG(hw::wifi.apSsid == "Pinokio-serwis-E-2",
+            "не та назва мережі: " + hw::wifi.apSsid);
+  CHECK_MSG(hw::web.running, "мiнi-сервер не запустився");
+  CHECK_LOG("SERWIS gotowy");
+}
+
+TEST(the_access_point_is_password_protected) {
+  // softAP на короткому паролі мовчки піднімає ВІДКРИТУ мережу — тоді ключем
+  // від плати став би сам факт, що хтось поруч.
+  bootWithServiceCard();
+  tapTwice("4A:E0:A7:9A");
+
+  CHECK_MSG(hw::wifi.apPass.size() >= 8,
+            "мережа сервісу без пароля: " + hw::wifi.apPass);
+}
+
+TEST(a_short_password_from_the_card_is_ignored) {
+  hw::sd.files["/config.txt"] = "SERVICE_AP_PASS=123\n";
+  bootWithServiceCard();
+  tapTwice("4A:E0:A7:9A");
+
+  CHECK_MSG(hw::wifi.apPass != "123",
+            "закороткий пароль з картки прийняли - мережа вийшла відкритою");
+  CHECK_MSG(hw::wifi.apPass.size() >= 8, "пароль усе одно закороткий");
+}
+
+TEST(holding_the_card_is_not_two_taps) {
+  // Одне довге притримання PN532 бачить як кілька зчитувань поспіль.
+  bootWithServiceCard();
+  tapCard("4A:E0:A7:9A");
+  run(100);
+  tapCard("4A:E0:A7:9A");
+  run(100);
+
+  CHECK_MSG(!serviceMode, "притримана картка зійшла за два прикладання");
+}
+
+TEST(the_confirmation_window_expires) {
+  bootWithServiceCard();
+  tapCard("4A:E0:A7:9A");
+  run(20000);                       // довше за SERVICE_ARM_WINDOW_MS
+  tapCard("4A:E0:A7:9A");
+  run(2000);
+
+  CHECK_MSG(!serviceMode, "вікно підтвердження не спливло");
+  // Друге прикладання лише відкрило нове вікно.
+  CHECK_EQ(logCount("przyloz jeszcze raz"), 2);
+}
+
+TEST(a_different_card_does_not_confirm) {
+  bootWithServiceCard();
+  tapCard("4A:E0:A7:9A");
+  run(2000);
+  tapCard("11:22:33:44");
+  run(2000);
+
+  CHECK_MSG(!serviceMode, "підтвердити мала ТА САМА картка");
+}
+
+TEST(service_mode_stops_serving_equipment) {
+  bootWithServiceCard();
+  tapTwice("4A:E0:A7:9A");
+  int before = sentRfidFrames();
+  int wifiBegins = hw::wifi.beginCalls;
+  int lostBefore = logCount("PRZYLOZENIE STRACONE");
+
+  tapCard("55:66:77:88");
+  run(3000);
+
+  CHECK_EQ(sentRfidFrames(), before);
+  CHECK_MSG(!wsConnected, "сокет мав бути кинутий перед точкою доступу");
+  // Картку в сервісному режимі не читаємо взагалі — інакше в лозі росли б
+  // «втрачені прикладання», яких насправді ніхто не робив.
+  CHECK_EQ(logCount("PRZYLOZENIE STRACONE"), lostBefore);
+  // І радіо не смикаємо: checkWiFi() підняв би STA поверх нашої точки доступу
+  // і зірвав панель технікові просто під руками.
+  CHECK_MSG(hw::wifi.beginCalls == wifiBegins,
+            "у сервісному режимі плата далі ліземо в мережу заводу");
+  CHECK_MSG(hw::wifi.apUp, "точка доступу зникла");
+}
+
+TEST(the_panel_shows_the_status) {
+  bootWithServiceCard();
+  tapTwice("4A:E0:A7:9A");
+
+  std::string body = httpGet("/");
+  CHECK_EQ(lastHttpCode(), 200);
+  CHECK_MSG(body.find("Serwis E-2") != std::string::npos,
+            "на панелі немає назви читача");
+  CHECK_MSG(body.find("NIE wydaje sprzetu") != std::string::npos,
+            "панель мусить казати, що читач нічого не видає");
+}
+
+TEST(an_unknown_path_still_shows_the_panel) {
+  // Телефон сам стукає в кілька адрес, перевіряючи інтернет.
+  bootWithServiceCard();
+  tapTwice("4A:E0:A7:9A");
+
+  std::string body = httpGet("/generate_204");
+  CHECK_MSG(hw::web.notFoundCalls > 0, "запит нікуди не потрапив");
+  CHECK_MSG(body.find("Serwis") != std::string::npos, "замість панелі порожнеча");
+}
+
+TEST(the_panel_shows_the_log) {
+  bootWithServiceCard();
+  tapTwice("4A:E0:A7:9A");
+
+  std::string body = httpGet("/log");
+  CHECK_MSG(body.find("SERWIS gotowy") != std::string::npos,
+            "у панелі немає рядків логу");
+}
+
+TEST(the_whole_log_can_be_downloaded) {
+  bootWithServiceCard();
+  tapTwice("4A:E0:A7:9A");
+
+  std::string body = httpGet("/log/download");
+  CHECK_MSG(body.find("=== START") != std::string::npos,
+            "завантажений файл не схожий на лог");
+  CHECK_MSG(hw::web.responses.back().headers.count("Content-Disposition") == 1,
+            "без Content-Disposition браузер відкриє файл замість збереження");
+}
+
+TEST(the_log_can_be_cleared_from_the_panel) {
+  bootWithServiceCard();
+  tapTwice("4A:E0:A7:9A");
+
+  httpPost("/log/clear");
+
+  // Перший рядок нового файлу одразу каже, чому старого немає.
+  CHECK_LOG("log skasowany z panelu");
+  CHECK_NO_LOG("=== START");
+}
+
+TEST(config_can_be_saved_from_the_panel) {
+  bootWithServiceCard();
+  tapTwice("4A:E0:A7:9A");
+
+  httpPost("/config", {{"content", "DEVICE_ID=E-9\nSERVER_HOST=test.local\n"}});
+
+  CHECK_MSG(hw::sd.files["/config.txt"].find("E-9") != std::string::npos,
+            "config.txt не записався");
+  CHECK_LOG("config.txt zapisany z panelu");
+}
+
+TEST(an_empty_config_is_refused) {
+  // Порожній файл — найтихіша аварія: плата піде на вшиті значення, тобто на
+  // чужий DEVICE_ID, і в журналі сервера з'являться дві плати з одним іменем.
+  hw::sd.files["/config.txt"] = "DEVICE_ID=E-2\n";
+  bootWithServiceCard();
+  tapTwice("4A:E0:A7:9A");
+
+  httpPost("/config", {{"content", ""}});
+
+  CHECK_MSG(hw::sd.files["/config.txt"].find("E-2") != std::string::npos,
+            "порожня форма затерла конфігурацію");
+}
+
+TEST(the_panel_can_end_the_service_mode) {
+  bootWithServiceCard();
+  tapTwice("4A:E0:A7:9A");
+  int before = hw::restartCount;
+
+  httpPost("/exit");
+
+  CHECK_MSG(hw::restartCount > before, "плата не перезавантажилась");
+  CHECK_LOG("SERWIS koniec - restart z panelu");
+}
+
+TEST(service_mode_ends_itself_when_nobody_asks) {
+  // Читач, залишений у сервісному режимі, не видає сприту. Без цієї межі він
+  // стояв би так до ранку.
+  bootWithServiceCard();
+  tapTwice("4A:E0:A7:9A");
+  int before = hw::restartCount;
+
+  run(16UL * 60UL * 1000UL);
+
+  CHECK_MSG(hw::restartCount > before, "плата залишилась у сервісі назавжди");
+  CHECK_LOG("brak zadan przez");
+}
+
+TEST(requests_keep_the_service_mode_alive) {
+  bootWithServiceCard();
+  tapTwice("4A:E0:A7:9A");
+  int before = hw::restartCount;
+
+  // Технік гортає панель — режим не має зриватися йому під руками.
+  for (int i = 0; i < 20; i++) {
+    httpGet("/");
+    run(60UL * 1000UL);
+  }
+
+  CHECK_EQ(hw::restartCount, before);
+  CHECK_MSG(serviceMode, "режим урвався попри живу панель");
+}
+
+TEST(service_mode_beeps_so_nobody_misses_it) {
+  bootWithServiceCard();
+  tapTwice("4A:E0:A7:9A");
+  size_t beepsAfterEntry = beepPattern().size();
+
+  run(5UL * 60UL * 1000UL);
+
+  CHECK_MSG(beepPattern().size() > beepsAfterEntry,
+            "читач у сервісі мовчить - ніхто не помітить, що він не працює");
+}
+
+TEST(a_failed_access_point_brings_the_board_back) {
+  // Без точки доступу режим безсенсовний, а плата в ньому вже нічого не видає.
+  hw::wifi.apFails = true;
+  bootWithServiceCard();
+  int before = hw::restartCount;
+  tapTwice("4A:E0:A7:9A");
+
+  CHECK_MSG(hw::restartCount > before, "плата зависла без мережі й без роботи");
+  CHECK_LOG("nie udalo sie postawic sieci");
+}
+
+TEST(a_board_without_cards_says_so_in_the_status_line) {
+  // Порожній список означає, що в серверний режим не ввійти взагалі — про це
+  // має бути видно з журналу, а не з'ясовуватись біля стелажа.
+  bootHealthy();
+  run(61000);
+
+  CHECK_LOG("BRAK KART SERWISOWYCH");
 }

@@ -26,6 +26,7 @@ HttpState http;
 OtaState ota;
 I2cState i2c;
 WifiDriverConfig wifiDriver;
+WebState web;
 esp_reset_reason_t resetReason = ESP_RST_POWERON;
 
 void advance(unsigned long ms) { clock_ms += ms; }
@@ -144,6 +145,16 @@ static int pinReadWatcher(int pin) {
 // ===== Реалізація інтерфейсу для тестів ===================================
 namespace fw {
 
+std::string firmwareVersion() { return FIRMWARE_VERSION; }
+
+std::string nextFirmwareVersion() {
+  std::string v = FIRMWARE_VERSION;
+  size_t dot = v.rfind('.');
+  if (dot == std::string::npos) return v + ".1";
+  int last = atoi(v.substr(dot + 1).c_str());
+  return v.substr(0, dot + 1) + std::to_string(last + 1);
+}
+
 void resetMocks() {
   hw::clock_ms = 0;
   hw::beeps.clear();
@@ -159,6 +170,7 @@ void resetMocks() {
   hw::http = hw::HttpState{};
   hw::ota = hw::OtaState{};
   hw::i2c = hw::I2cState{};
+  hw::web = hw::WebState{};
   hw::wifiDriver = hw::WifiDriverConfig{};
   hw::resetReason = ESP_RST_POWERON;
   beepOn = false;
@@ -223,6 +235,36 @@ void tapCard(const char* uidHexColon) {
     p += 2;
   }
   hw::queueCard(uid, len);
+}
+
+// Один запит до міні-сервера: кладемо його в чергу і крутимо loop(), доки
+// handleClient() його не забере. Ніякого TCP тут немає й бути не може.
+static std::string doRequest(int method, const char* path,
+                             const std::map<std::string, std::string>& args) {
+  size_t before = hw::web.responses.size();
+  hw::WebRequest req;
+  req.method = method;
+  req.path = path;
+  req.args = args;
+  hw::web.pending.push_back(req);
+
+  run(50);
+
+  if (hw::web.responses.size() <= before) return "";
+  return hw::web.responses.back().body;
+}
+
+std::string httpGet(const char* path) {
+  return doRequest(HTTP_GET, path, {});
+}
+
+std::string httpPost(const char* path,
+                     const std::map<std::string, std::string>& args) {
+  return doRequest(HTTP_POST, path, args);
+}
+
+int lastHttpCode() {
+  return hw::web.responses.empty() ? 0 : hw::web.responses.back().code;
 }
 
 std::vector<std::string> log() { return hw::sdLines("/pinokio_log.txt"); }

@@ -39,6 +39,7 @@
 #include <Adafruit_PN532.h>
 #include <SPI.h>
 #include <SD.h>
+#include <WebServer.h>  // міні-сервер сервісного режиму
 #include <time.h>        // годинник NTP для міток часу в лозі
 #include <esp_system.h>  // esp_reset_reason() — причина останнього рестарту
 
@@ -62,7 +63,7 @@ const bool    WS_USE_TLS   = true;  // true → beginSSL (wss://)
 
 // ===== OTA (лишається по HTTP — не критично до затримки) =====
 // Ця версія має ЗБІГАТИСЯ з тим, що адмін вписав при заливці прошивки.
-#define FIRMWARE_VERSION "1.0.10"
+#define FIRMWARE_VERSION "1.0.11"
 const char* OTA_DOWNLOAD_PATH = "/api/firmware/download";
 // Плата називає себе в кожному запиті про оновлення. Без цього сервер не може
 // роздавати версію вибірково: запити приходять через тунель, тож у журналі
@@ -134,6 +135,55 @@ String sd_DEVICE_ID;
 String sd_SERVER_HOST;
 String sd_SERVER_PORT;
 bool configLoaded = false;
+
+// ===== Сервісний режим =====
+// Технік прикладає сервісну картку двічі — плата кидає сокет, піднімає власну
+// точку доступу й міні-сервер, де видно лог, статус і config.txt. Сенс саме в
+// точці доступу плати, а не в сервері в заводській мережі: так ключем від
+// плати лишається сама картка плюс фізична присутність поруч, а не доступ до
+// мережі звідкись із будинку. Заразом це працює тоді, коли WiFi лежить — а
+// лізти в лог доводиться переважно саме тоді.
+const char* SERVICE_AP_PREFIX = "Pinokio-serwis-";
+// Мінімум для WPA2 — вісім знаків. Коротше значення з картки відкидаємо, бо
+// softAP на ньому мовчки піднімає ВІДКРИТУ мережу.
+const char* SERVICE_AP_PASS = "serwis1234";   // SD перекриває (SERVICE_AP_PASS=)
+const size_t SERVICE_AP_PASS_MIN = 8;
+
+// Копія списку карток із сервера. Плата звіряється з нею офлайн: якби рішення
+// ухвалював сервер, режим був би недоступний саме в тих випадках, заради яких
+// існує.
+const char* SERVICE_CARDS_PATH = "/service_cards.txt";
+
+// Одне прикладання лише озивається сигналом. Друге, протягом цього вікна,
+// вмикає режим. Картка, що випадково лежить біля читача, так його не зупинить.
+const unsigned long SERVICE_ARM_WINDOW_MS = 10000;
+// А це — захист від другого прикладання, якого не було: одне довге
+// притримання картки PN532 бачить як кілька зчитувань поспіль.
+const unsigned long SERVICE_TAP_DEBOUNCE_MS = 1500;
+
+// Читач, залишений у сервісному режимі, не видає сприту. Без цієї межі він
+// стояв би так до ранку, і ніхто б не знав чому.
+const unsigned long SERVICE_TIMEOUT_MS = 15UL * 60UL * 1000UL;
+// І щоб ніхто не пройшов повз нього, не помітивши.
+const unsigned long SERVICE_BEEP_EVERY_MS = 30000;
+
+// Скільки хвоста лога показуємо в браузері. Цілий файл іде окремим посиланням.
+const size_t SERVICE_LOG_TAIL = 8000;
+
+String sd_SERVICE_CARDS;      // SERVICE_CARDS= з config.txt — постійний запас
+String sd_SERVICE_AP_PASS;
+String serverServiceCards;    // те, що прислав сервер (кеш у SERVICE_CARDS_PATH)
+String serviceCards;          // обидва списки разом, у вигляді ";AA:BB:CC:DD;"
+bool serviceMode = false;
+unsigned long serviceEnteredAt = 0;
+unsigned long serviceLastRequestAt = 0;
+unsigned long serviceLastBeepAt = 0;
+String serviceArmedCard = "";
+unsigned long serviceArmedAt = 0;
+unsigned long serviceLastTapAt = 0;
+// Сервер існує тільки в сервісному режимі: у звичайній роботі ці кілька
+// кілобайтів потрібніші другому контексту TLS при оновленні.
+WebServer* serviceServer = nullptr;
 
 // ===== RFID (PN532) =====
 #define SDA_PIN 21
@@ -284,6 +334,14 @@ void logLine(const String& text);
 String networkContext();
 String rssiHistoryLine();
 void diagnoseLink(const String& reason);
+bool isServiceCard(const String& uid);
+void serviceCardTapped(const String& uid);
+void enterServiceMode();
+void serviceLoop();
+void rebuildServiceCards();
+void loadServiceCardsFromSD();
+bool parseServiceCardsFrame(const String& msg);
+int serviceCardCount();
 
 
 // =======================
@@ -309,6 +367,12 @@ String cfgSsid() {
 }
 String cfgPass() {
   return (configLoaded && sd_WIFI_PASS.length()) ? sd_WIFI_PASS : String(WIFI_PASS);
+}
+String cfgServiceApPass() {
+  if (configLoaded && sd_SERVICE_AP_PASS.length() >= SERVICE_AP_PASS_MIN) {
+    return sd_SERVICE_AP_PASS;
+  }
+  return String(SERVICE_AP_PASS);
 }
 // Які налаштування прийшли з картки, а які з вшитих. Найчастіша тиха аварія в
 // полі — стара картка з іншим SSID або іншим хостом: тоді плата підключається
@@ -361,6 +425,15 @@ void loadConfigFromSD() {
 
     else if (line.startsWith("SERVER_PORT="))
       sd_SERVER_PORT = line.substring(12);
+
+    // Сервісні картки, вписані руками. Лишаються дійсними завжди, незалежно
+    // від того, що прислав сервер: це запасний ключ на випадок, коли плата до
+    // сервера взагалі не дійшла.
+    else if (line.startsWith("SERVICE_CARDS="))
+      sd_SERVICE_CARDS = line.substring(14);
+
+    else if (line.startsWith("SERVICE_AP_PASS="))
+      sd_SERVICE_AP_PASS = line.substring(16);
   }
 
   file.close();
@@ -753,6 +826,10 @@ void onWsEvent(WStype_t type, uint8_t* payload, size_t length) {
       msg.reserve(length + 1);
       for (size_t i = 0; i < length; i++) msg += (char) payload[i];
 
+      // Список сервісних карток — не відповідь на прикладання: ні звуку, ні
+      // лічильників він не стосується.
+      if (parseServiceCardsFrame(msg)) break;
+
       Serial.println("WS ack: " + msg);
       lastAckAt = millis();
 
@@ -833,6 +910,10 @@ void setup() {
   }
 
   loadConfigFromSD();
+  // Копія списку сервісних карток із минулого підключення. Читається одразу,
+  // ще до мережі: саме при мертвій мережі вона й потрібна.
+  loadServiceCardsFromSD();
+  rebuildServiceCards();
 
   pinMode(BUZZER_PIN, OUTPUT);
   digitalWrite(BUZZER_PIN, BUZZER_INVERTED ? HIGH : LOW);
@@ -970,8 +1051,400 @@ bool sendRFID(const String& uid) {
   return true;
 }
 
+// =======================
+// СЕРВІСНИЙ РЕЖИМ
+// =======================
+// Список карток тримаємо одним рядком у вигляді ";AA:BB:CC:DD;11:22:33:44;" —
+// пошук тоді зводиться до indexOf(";" + uid + ";"), без розбору на елементи і
+// без масивів змінної довжини на купі.
+String normalizeCardList(const String& raw) {
+  String out = ";";
+  String token = "";
+  for (unsigned int i = 0; i <= raw.length(); i++) {
+    char c = (i < raw.length()) ? raw[i] : ',';
+    if (c == ',' || c == ';' || c == '\n' || c == '\r' || c == ' ' || c == '"') {
+      token.trim();
+      token.toUpperCase();
+      // Той самий ключ міг прийти і з сервера, і з config.txt — у списку він
+      // потрібен один раз.
+      if (token.length() && out.indexOf(";" + token + ";") < 0) {
+        out += token + ";";
+      }
+      token = "";
+    } else {
+      token += c;
+    }
+  }
+  return out.length() > 1 ? out : String("");
+}
+
+void rebuildServiceCards() {
+  // Руками вписані картки й те, що прислав сервер, — це об'єднання, а не
+  // заміна: інакше невдале підключення забирало б у техніка ключ.
+  String razem = sd_SERVICE_CARDS;
+  if (razem.length() && serverServiceCards.length()) razem += ",";
+  razem += serverServiceCards;
+  serviceCards = normalizeCardList(razem);
+}
+
+void loadServiceCardsFromSD() {
+  if (!sdReady) return;
+  File f = SD.open(SERVICE_CARDS_PATH);
+  if (!f) return;
+  String content = "";
+  while (f.available()) content += (char) f.read();
+  f.close();
+  serverServiceCards = content;
+  rebuildServiceCards();
+}
+
+// Записуємо тільки при зміні: SD стирається блоками, а список приїжджає при
+// кожному підключенні читача — отже десятки разів на добу.
+void saveServiceCardsToSD(const String& lista) {
+  if (!sdReady) return;
+  if (normalizeCardList(lista) == normalizeCardList(serverServiceCards)) return;
+
+  SD.remove(SERVICE_CARDS_PATH);
+  File f = SD.open(SERVICE_CARDS_PATH, FILE_WRITE);
+  if (!f) {
+    logLine("SERWIS: nie udalo sie zapisac listy kart na SD");
+    return;
+  }
+  f.print(lista);
+  f.close();
+}
+
+bool isServiceCard(const String& uid) {
+  if (uid.length() == 0 || serviceCards.length() == 0) return false;
+  return serviceCards.indexOf(";" + uid + ";") >= 0;
+}
+
+// Скільки карток у списку — лише для рядка стану й сторінки сервісу.
+int serviceCardCount() {
+  int count = 0;
+  for (unsigned int i = 0; i < serviceCards.length(); i++) {
+    if (serviceCards[i] == ';') count++;
+  }
+  return count > 0 ? count - 1 : 0;
+}
+
+// Відповідь сервера зі списком карток. Повноцінного розбору JSON тут немає і
+// не треба: формат фрейму визначаємо ми самі, а шукаємо в ньому один масив.
+bool parseServiceCardsFrame(const String& msg) {
+  if (msg.indexOf("service_cards") < 0) return false;
+  int open = msg.indexOf('[');
+  int close = msg.indexOf(']', open + 1);
+  if (open < 0 || close < 0) return false;
+
+  String lista = msg.substring(open + 1, close);
+  saveServiceCardsToSD(lista);
+  serverServiceCards = lista;
+  rebuildServiceCards();
+  Serial.println("Karty serwisowe z serwera: " + String(serviceCardCount()));
+  return true;
+}
+
+String htmlEscape(const String& text) {
+  String out = "";
+  out.reserve(text.length() + 16);
+  for (unsigned int i = 0; i < text.length(); i++) {
+    char c = text[i];
+    if (c == '&') out += "&amp;";
+    else if (c == '<') out += "&lt;";
+    else if (c == '>') out += "&gt;";
+    else if (c == '"') out += "&quot;";
+    else out += c;
+  }
+  return out;
+}
+
+String servicePage(const String& title, const String& body) {
+  return String("<!doctype html><html lang=\"pl\"><head><meta charset=\"utf-8\">")
+       + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+       + "<title>" + title + "</title><style>"
+       + "body{font-family:system-ui,sans-serif;margin:0;padding:1rem;background:#111;color:#eee}"
+       + "a{color:#6cf}h1{font-size:1.2rem}h2{font-size:1rem;margin-top:1.5rem}"
+       + "pre{background:#000;padding:.5rem;overflow:auto;font-size:.75rem;white-space:pre-wrap}"
+       + "textarea{width:100%;height:12rem;font-family:monospace;background:#000;color:#eee}"
+       + "button{padding:.6rem 1rem;margin:.2rem 0;font-size:1rem}"
+       + "table{border-collapse:collapse}td{padding:.15rem .6rem .15rem 0;font-size:.85rem}"
+       + ".warn{color:#fc6}</style></head><body>" + body
+       + "<hr><p><a href=\"/\">&larr; Panel</a></p></body></html>";
+}
+
+void serviceTouch() {
+  serviceLastRequestAt = millis();
+}
+
+void serviceHandleRoot() {
+  serviceTouch();
+
+  unsigned long leftMs = SERVICE_TIMEOUT_MS - (millis() - serviceLastRequestAt);
+  String body = String("<h1>Serwis ") + cfgDeviceId() + "</h1>"
+    + "<table>"
+    + "<tr><td>Firmware</td><td>" + FIRMWARE_VERSION + "</td></tr>"
+    + "<tr><td>Uptime</td><td>" + String(millis() / 1000) + " s</td></tr>"
+    + "<tr><td>Czytnik PN532</td><td>" + (nfcReady ? "dziala" : "NIE DZIALA") + "</td></tr>"
+    + "<tr><td>Karta SD</td><td>" + (sdReady ? "jest" : "BRAK") + "</td></tr>"
+    + "<tr><td>Konfiguracja</td><td>" + htmlEscape(cfgSource()) + "</td></tr>"
+    + "<tr><td>Serwer</td><td>" + htmlEscape(cfgHost()) + ":" + String(cfgPort()) + "</td></tr>"
+    + "<tr><td>Siec robocza</td><td>" + htmlEscape(cfgSsid()) + "</td></tr>"
+    + "<tr><td>Karty serwisowe</td><td>" + String(serviceCardCount()) + "</td></tr>"
+    + "<tr><td>Zerwania WS / WiFi</td><td>" + String(wsDrops) + " / " + String(wifiDrops) + "</td></tr>"
+    + "<tr><td>Bez odpowiedzi</td><td>" + String(ackMisses) + "</td></tr>"
+    + "<tr><td>Nieudane proby WS</td><td>" + String(wsFailedAttempts) + "</td></tr>"
+    + "<tr><td>Wolna pamiec</td><td>" + String(ESP.getFreeHeap()) + " B</td></tr>"
+    + "<tr><td>Tryb serwisowy od</td><td>" + String((millis() - serviceEnteredAt) / 1000) + " s</td></tr>"
+    + "<tr><td>Restart za</td><td>" + String(leftMs / 1000) + " s bez zadan</td></tr>"
+    + "</table>"
+    + "<p class=\"warn\">W tym trybie czytnik NIE wydaje sprzetu i nie ma polaczenia"
+      " z serwerem.</p>"
+    + "<h2>Log</h2>"
+    + "<p><a href=\"/log\">Ostatnie wpisy</a> &middot; "
+      "<a href=\"/log/download\">Pobierz caly plik</a></p>"
+    + "<form method=\"post\" action=\"/log/clear\" "
+      "onsubmit=\"return confirm('Skasowac caly log?')\">"
+      "<button>Skasuj log</button></form>"
+    + "<h2>Konfiguracja</h2>"
+    + "<p><a href=\"/config\">Edytuj config.txt</a></p>"
+    + "<h2>Koniec serwisu</h2>"
+    + "<form method=\"post\" action=\"/exit\">"
+      "<button>Restart i powrot do pracy</button></form>";
+
+  serviceServer->send(200, "text/html; charset=utf-8", servicePage("Serwis", body));
+}
+
+void serviceHandleLog() {
+  serviceTouch();
+
+  if (!sdReady) {
+    serviceServer->send(200, "text/html; charset=utf-8",
+                        servicePage("Log", "<h1>Log</h1><p>Brak karty SD.</p>"));
+    return;
+  }
+
+  File f = SD.open(SD_LOG_PATH);
+  if (!f) {
+    serviceServer->send(200, "text/html; charset=utf-8",
+                        servicePage("Log", "<h1>Log</h1><p>Pliku jeszcze nie ma.</p>"));
+    return;
+  }
+
+  // Цілий файл може мати десятки мегабайтів — у памʼять беремо тільки хвіст.
+  size_t size = f.size();
+  if (size > SERVICE_LOG_TAIL) f.seek(size - SERVICE_LOG_TAIL);
+
+  String tail = "";
+  tail.reserve(SERVICE_LOG_TAIL + 64);
+  while (f.available()) tail += (char) f.read();
+  f.close();
+
+  String body = String("<h1>Log</h1><p>Plik ma ") + String(size)
+    + " B. Ponizej ostatnie " + String(tail.length()) + " B. "
+    + "<a href=\"/log/download\">Pobierz calosc</a></p><pre>"
+    + htmlEscape(tail) + "</pre>";
+  serviceServer->send(200, "text/html; charset=utf-8", servicePage("Log", body));
+}
+
+void serviceHandleLogDownload() {
+  serviceTouch();
+
+  File f = sdReady ? SD.open(SD_LOG_PATH) : File();
+  if (!f) {
+    serviceServer->send(404, "text/plain; charset=utf-8", "Brak pliku logu");
+    return;
+  }
+  serviceServer->sendHeader("Content-Disposition",
+                            "attachment; filename=\"pinokio_log.txt\"");
+  serviceServer->streamFile(f, "text/plain");
+  f.close();
+}
+
+void serviceHandleLogClear() {
+  serviceTouch();
+
+  String body;
+  if (sdReady && SD.remove(SD_LOG_PATH)) {
+    // Перший рядок нового файлу одразу каже, чому старого немає.
+    logLine("SERWIS: log skasowany z panelu plytki");
+    body = "<h1>Log</h1><p>Skasowany.</p>";
+  } else {
+    body = "<h1>Log</h1><p>Nie udalo sie skasowac.</p>";
+  }
+  serviceServer->send(200, "text/html; charset=utf-8", servicePage("Log", body));
+}
+
+void serviceHandleConfigGet() {
+  serviceTouch();
+
+  String content = "";
+  if (sdReady) {
+    File f = SD.open("/config.txt");
+    if (f) {
+      while (f.available()) content += (char) f.read();
+      f.close();
+    }
+  }
+
+  String body = String("<h1>config.txt</h1>")
+    + "<p class=\"warn\">Zmiany dzialaja dopiero po restarcie. Zly SSID albo zly"
+      " SERVER_HOST odetnie plytke od serwera &mdash; wtedy zostaje tylko ten"
+      " panel albo kabel.</p>"
+    + "<form method=\"post\" action=\"/config\">"
+    + "<textarea name=\"content\">" + htmlEscape(content) + "</textarea>"
+    + "<button>Zapisz</button></form>"
+    + "<p>Znane klucze: <code>WIFI_SSID</code>, <code>WIFI_PASS</code>, "
+      "<code>DEVICE_ID</code>, <code>SERVER_HOST</code>, <code>SERVER_PORT</code>, "
+      "<code>SERVICE_CARDS</code>, <code>SERVICE_AP_PASS</code>.</p>";
+  serviceServer->send(200, "text/html; charset=utf-8", servicePage("config.txt", body));
+}
+
+void serviceHandleConfigPost() {
+  serviceTouch();
+
+  String content = serviceServer->arg("content");
+  String body;
+
+  if (!sdReady) {
+    body = "<h1>config.txt</h1><p>Brak karty SD &mdash; nie ma gdzie zapisac.</p>";
+  } else if (content.length() == 0) {
+    // Порожній файл — найтихіша з можливих аварій: плата піде на вшиті
+    // значення, тобто чужий DEVICE_ID. Краще відмовити.
+    body = String("<h1>config.txt</h1><p>Pusta tresc odrzucona. Zeby wrocic do")
+         + " wbudowanych ustawien, skasuj plik z czytnika kart.</p>";
+  } else {
+    SD.remove("/config.txt");
+    File f = SD.open("/config.txt", FILE_WRITE);
+    if (f) {
+      f.print(content);
+      f.close();
+      logLine("SERWIS: config.txt zapisany z panelu plytki");
+      body = String("<h1>config.txt</h1><p>Zapisane. Zmiany wejda po restarcie")
+           + " &mdash; przycisk jest na panelu.</p>";
+    } else {
+      body = "<h1>config.txt</h1><p>Nie udalo sie otworzyc pliku do zapisu.</p>";
+    }
+  }
+
+  serviceServer->send(200, "text/html; charset=utf-8", servicePage("config.txt", body));
+}
+
+void serviceHandleExit() {
+  serviceTouch();
+  serviceServer->send(200, "text/html; charset=utf-8",
+                      servicePage("Restart", "<h1>Restart</h1><p>Plytka wraca do pracy.</p>"));
+  logLine("SERWIS koniec - restart z panelu plytki");
+  delay(300);          // хай відповідь встигне піти в сокет
+  ESP.restart();
+}
+
+void enterServiceMode() {
+  logLine(String("SERWIS start | ") + cfgDeviceId() + " | siec "
+          + SERVICE_AP_PREFIX + cfgDeviceId());
+
+  // Спершу прибираємо за собою мережу: AP і STA ділять одне радіо, і сокет,
+  // кинутий уже після softAP, зривав би свіжу точку доступу.
+  webSocket.disconnect();
+  wsConnected = false;
+  WiFi.disconnect(true);
+  delay(100);
+
+  WiFi.mode(WIFI_AP);
+  String ssid = String(SERVICE_AP_PREFIX) + cfgDeviceId();
+  bool up = WiFi.softAP(ssid.c_str(), cfgServiceApPass().c_str());
+  if (!up) {
+    // Без точки доступу сервісний режим безсенсовний, а плата в ньому вже не
+    // видає сприту. Рестарт повертає її до роботи.
+    logLine("SERWIS BLAD: nie udalo sie postawic sieci - restart");
+    delay(500);
+    ESP.restart();
+  }
+
+  serviceServer = new WebServer(80);
+  serviceServer->on("/", HTTP_GET, serviceHandleRoot);
+  serviceServer->on("/log", HTTP_GET, serviceHandleLog);
+  serviceServer->on("/log/download", HTTP_GET, serviceHandleLogDownload);
+  serviceServer->on("/log/clear", HTTP_POST, serviceHandleLogClear);
+  serviceServer->on("/config", HTTP_GET, serviceHandleConfigGet);
+  serviceServer->on("/config", HTTP_POST, serviceHandleConfigPost);
+  serviceServer->on("/exit", HTTP_POST, serviceHandleExit);
+  // Телефон сам стукає в кілька адрес, перевіряючи інтернет. Хай усі вони
+  // ведуть на панель, а не на голу 404.
+  serviceServer->onNotFound(serviceHandleRoot);
+  serviceServer->begin();
+
+  serviceMode = true;
+  serviceEnteredAt = millis();
+  serviceLastRequestAt = millis();
+  serviceLastBeepAt = millis();
+
+  logLine(String("SERWIS gotowy | ") + ssid + " | http://" + WiFi.softAPIP().toString());
+
+  // Три сигнали — інакше, ніж прийняте прикладання.
+  for (uint8_t i = 0; i < 3; i++) {
+    if (i) delay(120);
+    beep(80);
+  }
+}
+
+void serviceLoop() {
+  if (serviceServer) serviceServer->handleClient();
+
+  // Періодичний сигнал: читач у сервісному режимі нічого не видає, і це має
+  // бути чутно з коридору.
+  if (millis() - serviceLastBeepAt >= SERVICE_BEEP_EVERY_MS) {
+    serviceLastBeepAt = millis();
+    beep(40);
+  }
+
+  // Тиша в панелі довше за межу означає, що технік пішов і забув вийти.
+  if (millis() - serviceLastRequestAt >= SERVICE_TIMEOUT_MS) {
+    logLine("SERWIS koniec - brak zadan przez "
+            + String(SERVICE_TIMEOUT_MS / 60000) + " min, restart");
+    delay(200);
+    ESP.restart();
+  }
+}
+
+// Прикладання картки зі списку. Перше лише озивається сигналом і відкриває
+// вікно; режим вмикає друге — інакше картка, випадково залишена біля читача,
+// зупиняла б видачу сприту.
+void serviceCardTapped(const String& uid) {
+  unsigned long now = millis();
+
+  // Одне довге притримання PN532 бачить як кілька зчитувань поспіль. Такий
+  // «другий раз» не рахуємо.
+  if (now - serviceLastTapAt < SERVICE_TAP_DEBOUNCE_MS) return;
+  serviceLastTapAt = now;
+
+  bool armed = serviceArmedCard == uid
+            && (now - serviceArmedAt) <= SERVICE_ARM_WINDOW_MS;
+
+  if (armed) {
+    serviceArmedCard = "";
+    enterServiceMode();
+    return;
+  }
+
+  serviceArmedCard = uid;
+  serviceArmedAt = now;
+  logLine("SERWIS karta " + uid + " - przyloz jeszcze raz w ciagu "
+          + String(SERVICE_ARM_WINDOW_MS / 1000) + "s, zeby wejsc w serwis");
+  // Два коротких — це не «прийнято», а «czekam na potwierdzenie».
+  pendingBeepMs = 60;
+  pendingBeepCount = 2;
+}
+
 // ===== Loop =====
 void loop() {
+  // У сервісному режимі плата живе зовсім інакше: ні мережі заводу, ні сокета,
+  // ні OTA, ні видачі сприту. Тому вихід саме тут, перед усім іншим — інакше
+  // checkWiFi() наввипередки піднімав би STA поверх нашої точки доступу.
+  if (serviceMode) {
+    serviceLoop();
+    return;
+  }
+
   checkWiFi();
 
   // Розʼєднання настільки коротке, що checkWiFi() не встиг його побачити. Для
@@ -1037,7 +1510,8 @@ void loop() {
   if (millis() - lastStatusAt >= STATUS_INTERVAL_MS) {
     lastStatusAt = millis();
     logLine("STATUS uptime " + String(millis() / 1000) + "s"
-            + (nfcReady ? "" : " | CZYTNIK NIE DZIALA") + " | WS "
+            + (nfcReady ? "" : " | CZYTNIK NIE DZIALA")
+            + (serviceCardCount() ? "" : " | BRAK KART SERWISOWYCH") + " | WS "
             + (wsConnected ? "ON" : "OFF") + " od "
             + String(wsConnected ? (millis() - wsConnectedAt) / 1000 : 0) + "s"
             + " | WiFi " + (WiFi.status() == WL_CONNECTED ? "OK" : "PADLO")
@@ -1084,6 +1558,14 @@ void loop() {
     if (i < uidLength - 1) uidStr += ":";
   }
   uidStr.toUpperCase();
+
+  // Сервісна картка — ключ від плати, а не перепустка: на сервер вона не їде
+  // взагалі. Перевірка стоїть ПЕРЕД відсіканням повторів, бо вхід у режим
+  // вимагає саме двох прикладань тієї самої картки.
+  if (isServiceCard(uidStr)) {
+    serviceCardTapped(uidStr);
+    return;
+  }
 
   unsigned long now = millis();
   if (uidStr == lastUID && now - lastSend < SEND_DELAY) {

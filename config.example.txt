@@ -1,0 +1,21 @@
+# Wzor config.txt dla karty SD czytnika. Skopiuj jako config.txt i uzupelnij.
+# Plytka czyta ten plik przy starcie; nieznane linie i komentarze pomija.
+# config.txt jest w .gitignore, bo zawiera haslo WiFi.
+
+WIFI_SSID=
+WIFI_PASS=
+DEVICE_ID=E-1
+SERVER_HOST=pinokio.piatek-magazyn.com
+SERVER_PORT=443
+
+# Karty serwisowe. Dwukrotne przylozenie w ciagu 10 s wprowadza czytnik
+# w tryb serwisowy: wlasna siec Pinokio-serwis-<DEVICE_ID>, panel pod
+# http://192.168.4.1 (log, config.txt, status, restart).
+# Mozna wpisac dowolnie wiele numerow po przecinku. Te numery obowiazuja
+# ZAWSZE, takze gdy plytka nie dojdzie do serwera, i nie znikaja po
+# otrzymaniu listy z panelu administratora - sa do niej dokladane.
+SERVICE_CARDS=
+
+# Haslo sieci serwisowej. Minimum 8 znakow, inaczej jest ignorowane
+# (krotsze haslo postawiloby siec otwarta). Puste = wartosc wbudowana.
+SERVICE_AP_PASS=
