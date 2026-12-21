@@ -5,6 +5,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends
 from managers.connection_manager import ConnectionManager
 from managers.device_manager import DeviceManager
 from managers import session_log
+from managers.service_card_manager import service_card_manager
 
 logger = logging.getLogger(__name__)
 
@@ -229,7 +230,30 @@ async def esp_device_websocket(
         except asyncio.CancelledError:
             pass
 
+    # Список сервісних карток їде на плату при КОЖНОМУ підключенні, не лише
+    # при зміні. Рішення «це сервісна картка» плата ухвалює офлайн, за копією
+    # на своїй SD, бо сервісний режим потрібен саме тоді, коли зв'язку немає.
+    # Отже підключення — єдина мить, коли ту копію взагалі можна оновити.
+    #
+    # Окремою задачею, а не в рядок: тут читається БД, і повільна відповідь
+    # інакше відсунула б і старт keepalive, і читання першого прикладання.
+    async def _send_service_cards():
+        try:
+            async with async_session() as db:
+                uids = await service_card_manager.active_uids(db)
+            if devices.owns_connection(device_id, websocket):
+                await websocket.send_json(service_card_manager.build_message(uids))
+        except asyncio.CancelledError:
+            pass
+        except Exception as blad:
+            # Невідправлений список не привід рвати зʼєднання: плата
+            # працюватиме зі своєю попередньою копією.
+            logger.warning(
+                "Device %s: nie wyslano kart serwisowych (%s)", device_id, blad
+            )
+
     ka_task = asyncio.create_task(_keepalive())
+    sc_task = asyncio.create_task(_send_service_cards())
 
     try:
         while True:
@@ -277,6 +301,7 @@ async def esp_device_websocket(
             device_id, time.monotonic() - sesja_start, ramek, powod,
         )
         ka_task.cancel()
+        sc_task.cancel()
         # Гасимо статус ТІЛЬКИ якщо плата досі наша. Інакше ми — старе
         # зʼєднання, що доживало свою хвилину, а читач уже кілька секунд як
         # працює через нове: затерти йому статус означало б показати 🔴 на

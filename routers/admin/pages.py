@@ -290,6 +290,17 @@ async def firmware_page(
         {"request": request}
     )
 
+
+@router.get("/service-cards", response_class=HTMLResponse)
+async def service_cards_page(
+    request: Request,
+    current_user: dict = Depends(require_admin)
+):
+    return templates.TemplateResponse(
+        "admin/service_cards.html",
+        {"request": request}
+    )
+
 # ===============================
 # PROTOKÓŁ USZKODZENIA
 # ===============================

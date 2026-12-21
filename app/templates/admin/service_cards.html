@@ -1,0 +1,100 @@
+{% extends "admin/base_admin.html" %}
+
+{% block styles %}
+    <link rel="stylesheet" href="{{ url_for('static', path='css/system_config.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', path='css/monitor.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', path='css/admin.css') }}">
+{% endblock %}
+
+{% block admin_content %}
+<h2>🛠 Karty serwisowe</h2>
+
+<div class="config-container">
+    <div class="config-form">
+        <h3>Dodaj kartę serwisową</h3>
+
+        <form id="serviceCardForm" class="admin-form">
+            <fieldset class="config-fieldset">
+                <legend>➕ Nowa karta</legend>
+
+                <div class="form-group">
+                    <label for="scRfid">Numer karty (UID)</label>
+                    <input type="text" id="scRfid" name="rfid"
+                           placeholder="4A:E0:A7:9A" required class="config-input">
+                    <small>Wielkość liter i separator bez znaczenia — zapisujemy
+                           w postaci <code>AA:BB:CC:DD</code>.</small>
+                </div>
+
+                <div class="form-group">
+                    <label for="scLabel">Opis (czyja karta)</label>
+                    <input type="text" id="scLabel" name="label"
+                           placeholder="Serwis — Jan Kowalski" class="config-input">
+                </div>
+            </fieldset>
+
+            <div class="form-actions">
+                <button type="submit" class="btn btn-primary">➕ Dodaj</button>
+            </div>
+
+            <div id="scStatusMessage" class="status-message"></div>
+        </form>
+
+        <h3 style="margin-top:2rem;">Lista kart</h3>
+        <table id="scTable">
+            <thead>
+                <tr>
+                    <th>Numer karty</th>
+                    <th>Opis</th>
+                    <th>Aktywna</th>
+                    <th>Dodano</th>
+                    <th>Akcje</th>
+                </tr>
+            </thead>
+            <tbody></tbody>
+        </table>
+
+        <div id="scRisk" class="info-box" style="margin-top:1.5rem;"></div>
+
+        <div id="scReaders" class="info-box"></div>
+
+        <div class="info-box">
+            <h4>Jak to działa</h4>
+            <ul>
+                <li>Przyłożenie karty serwisowej <strong>dwa razy w ciągu 10 sekund</strong>
+                    wprowadza czytnik w tryb serwisowy. Pojedyncze przyłożenie tylko
+                    sygnalizuje i nic nie zmienia.</li>
+                <li>W trybie serwisowym płytka zrywa połączenie z serwerem, przestaje
+                    wydawać sprzęt i stawia własną sieć <code>Pinokio-serwis-&lt;ID&gt;</code>.
+                    Panel płytki: <code>http://192.168.4.1</code>.</li>
+                <li>Widać tam log z karty SD (z pobieraniem), status łącza i
+                    <code>config.txt</code> do edycji.</li>
+                <li>Tryb kończy się przyciskiem w panelu płytki albo sam po 15 minutach
+                    bez żadnego żądania — wtedy płytka się restartuje i wraca do pracy.</li>
+                <li>Kart może być <strong>dowolnie wiele</strong> i każda działa tak samo —
+                    trzymaj co najmniej dwie, w różnych miejscach. Zgubiona karta to
+                    jedna pozycja do usunięcia z listy, a nie utrata dostępu.</li>
+                <li>Ostatnia furtka, gdy wszystkie karty przepadną: wyjąć kartę SD
+                    z płytki i dopisać numer ręcznie —
+                    <code>SERVICE_CARDS=AA:BB:CC:DD,11:22:33:44</code> w
+                    <code>config.txt</code>. Takie numery płytka dokłada do listy
+                    z serwera, a nie podmienia — nieudane połączenie nie zabierze
+                    zapasowego klucza.</li>
+            </ul>
+        </div>
+
+        <div class="info-box warning">
+            <h4>⚠️ Uwaga</h4>
+            <p>Płytka trzyma kopię listy na swojej karcie SD i sprawdza ją offline —
+               inaczej tryb serwisowy byłby niedostępny dokładnie wtedy, gdy jest
+               najbardziej potrzebny (martwe WiFi, leżący serwer).</p>
+            <p>Dlatego <strong>wyłączenie lub usunięcie karty działa dopiero przy
+               kolejnym połączeniu czytnika</strong>. Na czytniku offline obowiązuje
+               jeszcze poprzednia lista.</p>
+            <p>Karta serwisowa to klucz od płytki. Nie nadawaj jej numeru karty
+               pracowniczej — w trybie serwisowym czytnik nie wydaje sprzętu.</p>
+        </div>
+    </div>
+</div>
+
+<script src="{{ url_for('static', path='js/admin/service_cards.js') }}"></script>
+{% endblock %}

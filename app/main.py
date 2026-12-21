@@ -26,6 +26,7 @@ from routers.admin.api_sites import router as admin_sites_router
 from routers.admin.api_system_config import router as admin_system_config_router
 from routers.admin.api_borrowed_cards import router as admin_borrowed_cards_router
 from routers.admin.api_firmware import router as admin_firmware_router
+from routers.admin.api_service_cards import router as admin_service_cards_router
 from routers.admin.pages import router as admin_pages_router
 from routers.admin.admin_transactions import router as admin_transactions_router
 from routers.admin.admin_device_transactions import router as admin_device_transactions_router
@@ -720,6 +721,7 @@ app.include_router(api.router)
 app.include_router(firmware.router)
 app.include_router(admin_api_router)
 app.include_router(admin_firmware_router)
+app.include_router(admin_service_cards_router)
 app.include_router(admin_device_statuses_router)
 app.include_router(admin_sites_router)
 app.include_router(admin_users_api_router)

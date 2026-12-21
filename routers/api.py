@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -10,6 +11,7 @@ from sqlalchemy.orm import selectinload
 from managers.connection_manager import ConnectionManager
 from managers.device_manager import DeviceManager
 from managers.config_manager import config_manager
+from managers.service_card_manager import service_card_manager
 from db.session import get_db
 from models.db_employee import EmployeeDB
 from models.db_device import DeviceDB, DeviceType
@@ -19,6 +21,8 @@ from services import borrowed_cards
 from schemas.transaction import TransactionType
 from routers.auth import get_current_user
 from app.dependencies.admin import forbid_observer
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["API"])
 
@@ -133,6 +137,34 @@ async def process_rfid(
     from app.main import registration_manager, esp_allowed_users
 
     device = devices.update_device_data(device_id, data)
+
+    # Сервісна картка не є ні перепусткою, ні логіном — це ключ від плати.
+    # Прошивка 1.0.11+ розпізнає її сама й сюди не шле нічого; цей фрагмент
+    # потрібен старішим платам, щоб технік дістав зрозумілу відповідь
+    # («karta serwisowa», а не «nieznana karta») і бачив, що картка в системі
+    # таки є. Стоїть ПЕРЕД входом карткою свідомо: відкрите вікно логіну має
+    # далі чекати на картку менеджера, а не вважати цей дотик невдалою спробою.
+    if data.get("rfid"):
+        if await service_card_manager.is_service_card(db, data["rfid"]):
+            logger.info(
+                "Device %s: karta serwisowa %s (firmware bez trybu serwisowego)",
+                device_id, data["rfid"],
+            )
+            odpowiedz = {
+                "status": "info",
+                "message": "Karta serwisowa - ta wersja firmware nie ma trybu serwisowego",
+                "code": "service_card",
+            }
+            await manager.broadcast_device_data(
+                device_id,
+                {
+                    "type": f"registration_status{event_suffix}",
+                    "device_id": device_id,
+                    "status": odpowiedz["status"],
+                    "message": odpowiedz["message"],
+                },
+            )
+            return odpowiedz
 
     # Вхід карткою: якщо цей читач ЗАРАЗ чекає на картку замість клавіатури,
     # прикладання йде на вхід, а не на видачу. Вікно відкриває сам менеджер з
