@@ -150,6 +150,47 @@ async def websocket_endpoint(
 # WEBSOCKET ДЛЯ ESP32 (постійне зʼєднання замість HTTP POST /api/data2/{id})
 # --------------------------------------------------------------------------
 # ESP тримає один відкритий сокет і шле на кожен скан {"rfid": "..."}.
+# Поля телеметрії в тому порядку, у якому їх зручно читати в журналі. Ключ —
+# як його шле плата, значення — як воно зветься в рядку логу.
+_POLA_DIAG = (
+    ("ver", "v"),
+    ("up", "up"),
+    ("rssi", "rssi"),
+    ("chan", "chan"),
+    ("bssid", "bssid"),
+    ("wsDrops", "wsDrops"),
+    ("wifiDrops", "wifiDrops"),
+    ("ackMisses", "ackMisses"),
+    ("loopMaxMs", "loopMax"),
+    ("sdMaxMs", "sdMax"),
+    ("logBytes", "logBytes"),
+    ("heap", "heap"),
+    ("nfc", "nfc"),
+)
+
+
+def _zapisz_diag(device_id: str, diag: object) -> None:
+    """Телеметрія плати — одним рядком у журнал, придатним для grep.
+
+    Навмисно без бази: це потік раз на хвилину з кожного читача, а цінність
+    його — у порівнянні сусідніх хвилин, не в історії за місяць. Рядок іде на
+    рівні INFO поруч із розривами того ж пристрою, тож обидва видно разом.
+    """
+    if not isinstance(diag, dict):
+        logger.warning("Device %s: diag nie jest obiektem (%r)", device_id, diag)
+        return
+
+    czesci = [
+        f"{etykieta}={diag[klucz]}" for klucz, etykieta in _POLA_DIAG if klucz in diag
+    ]
+    # Поля, яких немає в переліку, теж не губимо: прошивка може додати нове
+    # раніше, ніж сервер про нього дізнається.
+    znane = {klucz for klucz, _ in _POLA_DIAG}
+    czesci += [f"{k}={v}" for k, v in diag.items() if k not in znane]
+
+    logger.info("Device %s DIAG %s", device_id, " ".join(czesci) or "(pusto)")
+
+
 # Сервер проганяє через ту саму process_rfid() (спільна з HTTP) і відсилає
 # назад ack {"type":"ack","status":...,"message":...,"code":...} для beep-фідбека.
 # ==========================================================================
@@ -202,6 +243,7 @@ async def esp_device_websocket(
     sesja_start = time.monotonic()
     klient = f"{websocket.client.host}:{websocket.client.port}" if websocket.client else "?"
     ramek = 0
+    diagow = 0
     powod = "unknown"
     logger.info("Device %s WS connected from %s", device_id, klient)
 
@@ -243,6 +285,15 @@ async def esp_device_websocket(
                 )
                 continue
 
+            # Телеметрія читача: не прикладання, а розповідь про себе — рівень
+            # сигналу, канал, лічильники розривів, найдовший оберт loop() і
+            # тривалість запису на картку. Без неї стан плати можна дізнатись
+            # лише вийнявши з неї SD, а читачі стоять на складі.
+            if isinstance(data, dict) and "diag" in data:
+                diagow += 1
+                _zapisz_diag(device_id, data.get("diag"))
+                continue
+
             # Кожне повідомлення — своя короткоживуча DB-сесія.
             # event_suffix="_v2" → події йдуть у новий монітор /monitor2.
             ramek += 1
@@ -273,8 +324,8 @@ async def esp_device_websocket(
         powod = "loop ended"
     finally:
         logger.info(
-            "Device %s WS closed after %.0fs, frames=%d (%s)",
-            device_id, time.monotonic() - sesja_start, ramek, powod,
+            "Device %s WS closed after %.0fs, frames=%d, diag=%d (%s)",
+            device_id, time.monotonic() - sesja_start, ramek, diagow, powod,
         )
         ka_task.cancel()
         # Гасимо статус ТІЛЬКИ якщо плата досі наша. Інакше ми — старе
