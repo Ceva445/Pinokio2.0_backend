@@ -14,6 +14,12 @@ static std::vector<int> tailBeeps(size_t n) {
   return std::vector<int>(all.end() - (long) n, all.end());
 }
 
+// Межі з прошивки. const у заголовку має внутрішнє звʼязування, тож extern до
+// нього не дотягнеться — тест тримає власну копію і ламається, якщо прошивка
+// розійдеться з очікуванням.
+static const unsigned long kSdFlushMs = 5000;
+static const size_t kSdLogMaxBytes = 2UL * 1024UL * 1024UL;
+
 static int sentRfidFrames() {
   int n = 0;
   for (const auto& frame : hw::ws.sent)
@@ -289,14 +295,15 @@ TEST(an_empty_config_file_is_reported_as_empty) {
 // 7. OTA
 // ===========================================================================
 TEST(ota_does_not_download_anything_when_versions_match) {
-  hw::http.body = "{\"version\":\"1.0.10\"}";
+  hw::http.body = std::string("{\"version\":\"") + version() + "\"}";
   bootHealthy();
   run(6UL * 60UL * 1000UL);
 
   CHECK_MSG(!hw::http.requestedUrls.empty(), "про версію навіть не спитали");
   CHECK_MSG(hw::ota.downloads.empty(),
             "версії збігаються, а образ усе одно тягнули");
-  CHECK_LOG("OTA sprawdzenie: serwer 1.0.10");
+  std::string sprawdzenie = std::string("OTA sprawdzenie: serwer ") + version();
+  CHECK_LOG(sprawdzenie.c_str());
 }
 
 TEST(ota_is_postponed_when_memory_is_tight) {
@@ -310,13 +317,14 @@ TEST(ota_is_postponed_when_memory_is_tight) {
 }
 
 TEST(a_newer_version_on_the_server_starts_the_download) {
-  hw::http.body = "{\"version\":\"1.0.11\"}";
+  hw::http.body = "{\"version\":\"9.9.9\"}";
   hw::ota.downloadMs = 1000;
   bootHealthy();
   run(6UL * 60UL * 1000UL);
 
   CHECK_MSG(!hw::ota.downloads.empty(), "нова версія на сервері, а завантаження немає");
-  CHECK_LOG("OTA aktualizacja 1.0.10 -> 1.0.11");
+  std::string aktualizacja = std::string("OTA aktualizacja ") + version() + " -> 9.9.9";
+  CHECK_LOG(aktualizacja.c_str());
 }
 
 TEST(the_version_field_is_parsed_from_the_answer) {
@@ -455,7 +463,8 @@ TEST(the_log_survives_a_long_outage_without_flooding) {
 // ===========================================================================
 TEST(the_first_log_line_describes_the_board) {
   bootHealthy();
-  CHECK_LOG("=== START 1.0.10");
+  std::string start = std::string("=== START ") + version();
+  CHECK_LOG(start.c_str());
   CHECK_LOG("powod restartu");
   CHECK_LOG("START siec:");
   CHECK_MSG(logFind("START siec:").find("haslo") != std::string::npos,
@@ -539,4 +548,103 @@ TEST(a_null_version_means_nothing_is_assigned_and_stays_quiet) {
   CHECK_NO_LOG("OTA aktualizacja");
   // Це не збій звʼязку, тож і скаржитись у лог нема на що.
   CHECK_NO_LOG("OTA pytanie o wersje nieudane");
+}
+// ===========================================================================
+// 13. Лог на картку: пачками, з ротацією і з лінійкою на самій собі
+// ===========================================================================
+TEST(log_lines_wait_in_the_buffer_instead_of_one_write_each) {
+  // Суть зміни: кожен рядок більше не коштує окремого open+append+close.
+  // Поки картка думає над записом, плата не обслуговує сокет — саме через це
+  // бібліотека рвала зʼєднання.
+  bootHealthy();
+  log();               // примусове скидання: далі відлік таймера з цієї миті
+  size_t afterBoot = cardLines().size();
+
+  wifiDown(36);        // кілька рядків поспіль, усі в межах секунди
+  run(200);
+  CHECK_MSG(cardLines().size() == afterBoot,
+            "рядок пішов на картку одразу — буфер не працює");
+
+  run(kSdFlushMs + 200);
+  CHECK_MSG(cardLines().size() > afterBoot,
+            "буфер так і не ліг на картку за відведений час");
+}
+
+TEST(a_full_buffer_does_not_wait_for_the_timer) {
+  // Довга аварія сипле рядками швидше, ніж спливає таймер. Буфер не має
+  // рости без краю: по досягненні межі він лягає на картку сам.
+  bootHealthy();
+  for (int i = 0; i < 40; i++) {
+    wifiDown(36);
+    run(20);
+    wifiUp();
+    run(20);
+  }
+  CHECK_MSG(cardLines().size() > 5,
+            "буфер переповнився, а на картку нічого не лягло");
+}
+
+TEST(an_overgrown_log_rotates_into_a_second_file) {
+  hw::sd.files["/pinokio_log.txt"] = std::string(kSdLogMaxBytes + 10, 'x');
+  bootHealthy();
+  run(kSdFlushMs + 500);
+
+  CHECK_MSG(hw::sd.files.count("/pinokio_log.1.txt") == 1,
+            "лог переріс межу, а попереднього покоління немає");
+  CHECK_MSG(hw::sd.files["/pinokio_log.txt"].size() < kSdLogMaxBytes,
+            "після ротації основний файл лишився завеликим");
+}
+
+TEST(the_status_line_carries_the_measurements_of_the_board_itself) {
+  bootHealthy();
+  run(61UL * 1000UL);
+
+  CHECK_LOG("najdluzszy obrot");
+  CHECK_LOG("zapis SD");
+  CHECK_LOG("log ");
+}
+
+// ===========================================================================
+// 14. Телеметрія: стан читача видно без виймання картки
+// ===========================================================================
+TEST(the_board_reports_its_state_to_the_server_every_minute) {
+  bootHealthy();
+  run(61UL * 1000UL);
+
+  std::string diag;
+  for (const auto& frame : sentFrames())
+    if (frame.find("\"diag\"") != std::string::npos) diag = frame;
+
+  CHECK_MSG(!diag.empty(), "за хвилину плата не сказала серверу нічого про себе");
+  for (const char* key : {"\"ver\"", "\"rssi\"", "\"wsDrops\"", "\"loopMaxMs\"",
+                          "\"sdMaxMs\"", "\"logBytes\"", "\"heap\""}) {
+    CHECK_MSG(diag.find(key) != std::string::npos,
+              std::string("у телеметрії бракує поля ") + key);
+  }
+}
+
+TEST(telemetry_is_not_sent_into_a_dead_socket) {
+  wifiUp();
+  serverDown();
+  hw::ws.connectFailMs = 500;
+  boot();
+  run(61UL * 1000UL);
+
+  for (const auto& frame : sentFrames())
+    CHECK_MSG(frame.find("\"diag\"") == std::string::npos,
+              "плата сипала телеметрію в мертвий сокет");
+}
+
+TEST(the_heartbeat_is_forgiving_enough_to_survive_a_stalled_card) {
+  // Було 15000/3000/2: трисекундний затин картки коштував зʼєднання, бо плата
+  // в цей час не читала pong. Межа мусить бути помітно вищою за найдовший
+  // правдоподібний запис на SD.
+  bootHealthy();
+
+  CHECK_MSG(hw::ws.heartbeatTimeout >= 10000,
+            "pong чекаємо надто коротко — плата знову рватиме сокет сама");
+  CHECK_MSG(hw::ws.heartbeatRetries >= 3,
+            "двох промахів поспіль замало, щоб говорити про мертвий канал");
+  CHECK_MSG(hw::ws.heartbeatPing >= hw::ws.heartbeatTimeout,
+            "ping частіший за вікно очікування — промахи накладатимуться");
 }

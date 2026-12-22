@@ -225,7 +225,19 @@ void tapCard(const char* uidHexColon) {
   hw::queueCard(uid, len);
 }
 
-std::vector<std::string> log() { return hw::sdLines("/pinokio_log.txt"); }
+std::vector<std::string> log() {
+  // Рядки тепер лежать у буфері прошивки, доки не настане час запису. Тест
+  // дивиться на картку так, ніби плату щойно вимкнули коректно: спершу
+  // скидаємо буфер. Хто перевіряє саме буферизацію — бере cardLines().
+  flushLog(true);
+  return hw::sdLines("/pinokio_log.txt");
+}
+
+std::vector<std::string> cardLines(const char* path) { return hw::sdLines(path); }
+
+const char* version() { return FIRMWARE_VERSION; }
+
+std::vector<std::string> sentFrames() { return hw::ws.sent; }
 
 int logCount(const char* needle) {
   int n = 0;

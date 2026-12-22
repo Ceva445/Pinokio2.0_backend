@@ -41,6 +41,10 @@ void serverReply(const char* json, unsigned long afterMs = 120);
 
 // --- журнал ----------------------------------------------------------------
 std::vector<std::string> log();
+// Те, що ВЖЕ лежить на картці, без примусового скидання буфера.
+std::vector<std::string> cardLines(const char* path = "/pinokio_log.txt");
+// Усе, що плата відправила в сокет.
+std::vector<std::string> sentFrames();
 int logCount(const char* needle);
 bool logHas(const char* needle);
 std::string logFind(const char* needle);   // перший рядок із підрядком, або ""
@@ -49,6 +53,9 @@ std::string logFind(const char* needle);   // перший рядок із пі�
 std::vector<int> beepPattern();            // тривалості всіх сигналів по порядку
 
 void resetMocks();
+
+// Версія з прошивки — щоб тести не ламались на кожному підвищенні номера.
+const char* version();
 
 }  // namespace fw
 
@@ -73,6 +80,10 @@ String rssiHistoryLine();
 String fetchServerVersion();
 void loadConfigFromSD();
 void recoverI2cBus();
+void flushLog(bool force);
+extern unsigned long loopMaxMs;
+extern unsigned long sdWriteMaxMs;
+extern uint32_t logSizeBytes;
 
 // --- крихітний тестовий фреймворк ------------------------------------------
 namespace tf {

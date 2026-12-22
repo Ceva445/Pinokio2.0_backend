@@ -62,7 +62,7 @@ const bool    WS_USE_TLS   = true;  // true → beginSSL (wss://)
 
 // ===== OTA (лишається по HTTP — не критично до затримки) =====
 // Ця версія має ЗБІГАТИСЯ з тим, що адмін вписав при заливці прошивки.
-#define FIRMWARE_VERSION "1.0.10"
+#define FIRMWARE_VERSION "1.0.12"
 const char* OTA_DOWNLOAD_PATH = "/api/firmware/download";
 // Плата називає себе в кожному запиті про оновлення. Без цього сервер не може
 // роздавати версію вибірково: запити приходять через тунель, тож у журналі
@@ -124,6 +124,21 @@ const unsigned long DIAG_REPEAT_MS = 30000;
 // переживає ніч і рестарт плати — вранці видно, що сталося о 3:17.
 const bool SD_LOG_ENABLED = true;
 const char* SD_LOG_PATH = "/pinokio_log.txt";
+
+// Попередній файл після ротації. Два покоління — і картка не росте без краю,
+// і вчорашній день лишається під рукою.
+const char* SD_LOG_PREV_PATH = "/pinokio_log.1.txt";
+const uint32_t SD_LOG_MAX_BYTES = 2UL * 1024UL * 1024UL;
+
+// Рядки лягають на картку пачками, а не поштучно. Кожен open+append+close —
+// синхронна транзакція до SD, під час якої loop() стоїть: картка має право
+// задуматись на сотні мілісекунд, а зношена — на секунди. Поки вона думає,
+// плата не читає сокет і не відповідає на ping — а бібліотека за це рве звʼязок.
+// Ціна буфера: при зникненні живлення гинуть останні кілька секунд логу. Тому
+// важливі місця (рестарт, вхід в OTA) скидають буфер примусово.
+const unsigned long SD_FLUSH_MS = 5000;
+const size_t SD_BUFFER_LIMIT = 900;
+
 
 // ===== SD =====
 #define SD_CS 5
@@ -234,6 +249,18 @@ bool wifiWasUp = true;
 unsigned long lastStatusAt = 0;
 bool sdReady = false;
 
+// Лог на картку: буфер, час останнього скидання, заміри тривалості запису.
+String logBuffer;
+unsigned long lastLogFlushAt = 0;
+unsigned long sdWriteLastMs = 0;
+unsigned long sdWriteMaxMs = 0;       // найдовший запис від останнього рядка стану
+uint32_t logSizeBytes = 0;
+
+// Найдовший оберт loop() від останнього рядка стану. Будь-що понад кілька
+// секунд означає, що плата в цей час не обслуговувала сокет.
+unsigned long loopMaxMs = 0;
+unsigned long lastLoopAt = 0;
+
 unsigned long lastAckAt = 0;        // коли сервер востаннє хоч щось відповів
 unsigned long ackMisses = 0;        // скільки разів відповідь не прийшла взагалі
 unsigned long wsFailedAttempts = 0; // невдалі спроби підключення (не розриви)
@@ -281,6 +308,8 @@ bool initNfc();
 void recoverI2cBus();
 String serverOrigin();
 void logLine(const String& text);
+void flushLog(bool force);
+void rotateLog();
 String networkContext();
 String rssiHistoryLine();
 void diagnoseLink(const String& reason);
@@ -386,18 +415,55 @@ String timestamp() {
   return "+" + String(millis() / 1000) + "s";
 }
 
+// Лог виріс понад межу — відсуваємо його в друге покоління. Попереднє гине:
+// на складі важливі останні дні, а не вся історія плати.
+void rotateLog() {
+  SD.remove(SD_LOG_PREV_PATH);
+  if (SD.rename(SD_LOG_PATH, SD_LOG_PREV_PATH)) {
+    logSizeBytes = 0;
+    Serial.println("LOG: rotacja pliku");
+  }
+}
+
+// Скидає буфер на картку. force — коли далі буде рестарт або довга операція і
+// втрачати рядки не можна. Заміряє, скільки тривав сам запис: саме цей час
+// потім видно в рядку стану й у телеметрії.
+void flushLog(bool force) {
+  if (!SD_LOG_ENABLED || !sdReady || logBuffer.length() == 0) return;
+  if (!force && logBuffer.length() < SD_BUFFER_LIMIT
+      && millis() - lastLogFlushAt < SD_FLUSH_MS) {
+    return;
+  }
+
+  lastLogFlushAt = millis();
+  unsigned long began = millis();
+  File f = SD.open(SD_LOG_PATH, FILE_APPEND);
+  if (!f) {
+    // Картки немає або вона відмовила: буфер викидаємо, інакше він ростиме
+    // доти, доки не зʼїсть усю купу.
+    logBuffer = "";
+    return;
+  }
+  f.print(logBuffer);
+  logSizeBytes = f.size();
+  f.close();
+
+  sdWriteLastMs = millis() - began;
+  if (sdWriteLastMs > sdWriteMaxMs) sdWriteMaxMs = sdWriteLastMs;
+  logBuffer = "";
+
+  if (logSizeBytes > SD_LOG_MAX_BYTES) rotateLog();
+}
+
 void logLine(const String& text) {
   String line = timestamp() + " " + text;
   Serial.println(line);
 
   if (!SD_LOG_ENABLED || !sdReady) return;
 
-  File f = SD.open(SD_LOG_PATH, FILE_APPEND);
-  if (!f) return;
-  f.println(line);
-  // Закриваємо після кожного рядка: зникнення живлення тут — звичайний кінець
-  // роботи, а незакритий файл означає лог, урваний саме на цікавому місці.
-  f.close();
+  logBuffer += line;
+  logBuffer += "\n";
+  flushLog(false);
 }
 
 // Причина останнього рестарту. Якщо плата вночі гасне сама, саме тут видно
@@ -636,7 +702,7 @@ void checkWiFi() {
             + "s bez sieci | powod ostatniego rozlaczenia "
             + wifiReasonName(wifiDisconnectReason));
     beep(WIFI_RESTART_BEEP_MS);
-    delay(200);  // хай останній рядок устигне лягти на картку
+    flushLog(true);  // хай останній рядок устигне лягти на картку
     ESP.restart();
   }
 
@@ -815,7 +881,12 @@ void setupWebSocket() {
 
   webSocket.onEvent(onWsEvent);
   webSocket.setReconnectInterval(3000);        // автопере-підключення
-  webSocket.enableHeartbeat(15000, 3000, 2);   // ping кожні 15с, timeout 3с, 2 промахи → reconnect
+  // Ping раз на 20 с, pong чекаємо 10 с, рвемо після трьох промахів поспіль.
+  // Було 15/3/2 — і це виявилось головним запобіжником усієї системи: трисекундної
+  // затримки (затин картки SD, мить перевантаженого каналу) вистачало, щоб плата
+  // САМА обірвала TCP без кадру закриття. Сервер бачив код 1006 і звинувачував
+  // мережу, а DIAG щоразу повідомляв, що лінія здорова — бо так і було.
+  webSocket.enableHeartbeat(20000, 10000, 3);
 }
 
 // ===== Setup =====
@@ -910,7 +981,7 @@ void setup() {
       if (i) delay(150);
       beep(300);
     }
-    delay(200);   // хай рядок устигне лягти на картку
+    flushLog(true);   // хай рядок устигне лягти на картку
     ESP.restart();
   } else {
     // Рестарти вичерпано: читач або несправний, або тримає шину так, що її не
@@ -972,6 +1043,14 @@ bool sendRFID(const String& uid) {
 
 // ===== Loop =====
 void loop() {
+  // Довжина оберту loop(). Поки оберт триває, плата не читає сокет і не
+  // відповідає на ping — тож будь-що понад кілька секунд тут і є причина
+  // розриву. Міряємо проміжок між входами: так до заміру потрапляє і те,
+  // що блокує всередині, і ранні return нижче.
+  unsigned long loopAt = millis();
+  if (lastLoopAt && loopAt - lastLoopAt > loopMaxMs) loopMaxMs = loopAt - lastLoopAt;
+  lastLoopAt = loopAt;
+
   checkWiFi();
 
   // Розʼєднання настільки коротке, що checkWiFi() не встиг його побачити. Для
@@ -983,6 +1062,10 @@ void loop() {
   }
 
   webSocket.loop(); // ОБОВʼЯЗКОВО: обслуговує сокет, heartbeat, reconnect
+
+  // Накопичені рядки — на картку. Саме тут, після сокета: якщо картка
+  // задумається, ping уже відповіли.
+  flushLog(false);
 
   // Тест звʼязку після події. Блокує кілька секунд, тому аж тут, а не в
   // колбеку бібліотеки.
@@ -1045,7 +1128,33 @@ void loop() {
             + " | AP " + WiFi.BSSIDstr() + " kanal " + String(WiFi.channel())
             + " | zerwan WS=" + String(wsDrops) + " WiFi=" + String(wifiDrops)
             + " | bez odpowiedzi=" + String(ackMisses)
+            + " | najdluzszy obrot " + String(loopMaxMs) + " ms"
+            + " | zapis SD " + String(sdWriteMaxMs) + " ms"
+            + " | log " + String(logSizeBytes) + " B"
             + " | wolna pamiec " + String(ESP.getFreeHeap()) + " B");
+
+    // Те саме серверу — щоб стан читача було видно без виймання картки.
+    // Сервер трактує кадр із полем "diag" як телеметрію, а не як прикладання.
+    if (wsConnected) {
+      webSocket.sendTXT(String("{\"diag\":{\"ver\":\"" FIRMWARE_VERSION "\"")
+                        + ",\"up\":" + String(millis() / 1000)
+                        + ",\"rssi\":" + String(WiFi.RSSI())
+                        + ",\"chan\":" + String(WiFi.channel())
+                        + ",\"bssid\":\"" + WiFi.BSSIDstr() + "\""
+                        + ",\"wsDrops\":" + String(wsDrops)
+                        + ",\"wifiDrops\":" + String(wifiDrops)
+                        + ",\"ackMisses\":" + String(ackMisses)
+                        + ",\"loopMaxMs\":" + String(loopMaxMs)
+                        + ",\"sdMaxMs\":" + String(sdWriteMaxMs)
+                        + ",\"logBytes\":" + String(logSizeBytes)
+                        + ",\"heap\":" + String(ESP.getFreeHeap())
+                        + ",\"nfc\":" + (nfcReady ? "true" : "false")
+                        + "}}");
+    }
+
+    // Заміри — за минулу хвилину, тож лічильники починають наступну з нуля.
+    loopMaxMs = 0;
+    sdWriteMaxMs = 0;
   }
 
   // Читача, який так і не озвався, пробуємо підняти ще раз — уже без рестарту,

@@ -46,6 +46,14 @@ class File {
   void println(const String& line) {
     if (valid_) hw::sd.files[path_] += line.s + "\n";
   }
+  // Прошивка пише буфер цілим шматком: кілька рядків за одне відкриття файлу.
+  void print(const String& chunk) {
+    if (valid_) hw::sd.files[path_] += chunk.s;
+  }
+  uint32_t size() const {
+    if (!valid_) return 0;
+    return (uint32_t) hw::sd.files[path_].size();
+  }
   void close() {}
 
  private:
@@ -60,6 +68,14 @@ class SDClass {
   File open(const char* path) { return File(path, false); }
   File open(const char* path, const char* mode) {
     return File(path, mode && mode[0] == 'a');
+  }
+  bool remove(const char* path) { return hw::sd.files.erase(path) > 0; }
+  bool rename(const char* from, const char* to) {
+    auto it = hw::sd.files.find(from);
+    if (it == hw::sd.files.end()) return false;
+    hw::sd.files[to] = it->second;
+    hw::sd.files.erase(it);
+    return true;
   }
 };
 extern SDClass SD;
