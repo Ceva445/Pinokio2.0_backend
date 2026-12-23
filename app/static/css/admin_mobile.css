@@ -1,0 +1,163 @@
+/* =========================================================
+   PANEL ADMINISTRACYJNY — TELEFON
+   ---------------------------------------------------------
+   Osobny plik, bo wszystko tu siedzi pod jednym progiem:
+   do 760 px. Tablet w pionie ma 768 px, więc on i komputer
+   nie dostają stąd ani jednej reguły — wyglądają dokładnie
+   tak, jak wyglądały.
+
+   Wyjątek to `.admin-menu-toggle`: przycisk szuflady istnieje
+   w HTML zawsze, więc poza telefonem musi być po prostu
+   schowany. To nowa klasa, nikt inny jej nie używa.
+   ========================================================= */
+
+.admin-menu-toggle { display: none; }
+
+@media (max-width: 760px) {
+
+    /* ---------- Layout ---------- */
+    .admin-layout {
+        flex-direction: column;
+        gap: 12px;
+        padding: 12px;
+    }
+
+    .admin-content {
+        padding: 0;
+    }
+
+    /* ---------- Menu jako szuflada ----------
+       Wcześniej pod 1024 px menu rozkładało się na całą szerokość NAD treścią
+       i trzeba było przewinąć kilkanaście pozycji, żeby zobaczyć cokolwiek. */
+    .admin-menu-toggle {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        width: 100%;
+        padding: 12px 14px;
+        font-size: 16px;
+        font-weight: 600;
+        color: var(--text-primary, #fff);
+        background: rgba(30, 41, 59, 0.85);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: var(--radius-md, 12px);
+        cursor: pointer;
+    }
+
+    .admin-sidebar {
+        position: fixed;
+        top: 0;
+        left: -100%;
+        z-index: 60;
+        width: 86%;
+        max-width: 320px;
+        height: 100vh;
+        border-radius: 0;
+        overflow-y: auto;
+        transition: left 0.25s ease;
+    }
+
+    .admin-sidebar.is-open { left: 0; }
+
+    .admin-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 59;
+        background: rgba(0, 0, 0, 0.55);
+    }
+
+    /* Palec to nie kursor: pozycje menu dostają wysokość do trafienia. */
+    .admin-sidebar a { padding: 12px 14px; }
+
+    /* ---------- Tabele jako karty ----------
+       Osiem kolumn nie mieści się na 400 px w żaden sposób. Każdy wiersz
+       staje się kartą, a nagłówek kolumny — podpisem przy wartości.
+       Podpisy dopisuje `mobile.js` z <thead>, więc żaden szablon ani
+       renderer w JS nie musi o tym wiedzieć. */
+    .admin-content table {
+        margin-top: 12px;
+        font-size: 14px;
+    }
+
+    .admin-content table,
+    .admin-content tbody,
+    .admin-content tbody tr,
+    .admin-content tbody td {
+        display: block;
+        width: 100%;
+        box-sizing: border-box;
+    }
+
+    /* Nagłówek zostaje w drzewie (stąd biorą się podpisy), ale go nie widać. */
+    .admin-content thead {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip: rect(0 0 0 0);
+        white-space: nowrap;
+    }
+
+    .admin-content tbody tr {
+        margin-bottom: 10px;
+        padding: 4px 0;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: var(--radius-md, 12px);
+        background: rgba(255, 255, 255, 0.03);
+    }
+
+    .admin-content tbody td {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 9px 14px;
+        text-align: right;
+    }
+
+    .admin-content tbody td::before {
+        content: attr(data-label);
+        flex: 0 0 42%;
+        text-align: left;
+        font-weight: 600;
+        color: var(--text-secondary, #94a3b8);
+    }
+
+    /* Komórka bez nazwy kolumny (np. sama ikona edycji) zajmuje całą szerokość
+       i staje się przyciskiem, a nie ośmiopikselowym odnośnikiem. */
+    .admin-content tbody td[data-label=""] {
+        justify-content: flex-end;
+    }
+
+    .admin-content tbody td[data-label=""]::before { content: none; }
+
+    /* Komórka bez wartości — nie pokazujemy samego podpisu. */
+    .admin-content tbody td[data-empty] { display: none; }
+
+    .admin-content tbody td a {
+        display: inline-block;
+        padding: 8px 12px;
+    }
+
+    /* ---------- Formularze i filtry ---------- */
+    .admin-content input,
+    .admin-content select,
+    .admin-content textarea {
+        width: 100%;
+        box-sizing: border-box;
+    }
+
+    .admin-content .form-actions,
+    .tx-filters,
+    .usage-actions {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+    }
+
+    .admin-content .btn,
+    .admin-content button {
+        width: 100%;
+    }
+}

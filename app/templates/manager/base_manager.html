@@ -3,6 +3,10 @@
 {% block styles %}
     <link rel="stylesheet" href="{{ url_for('static', path='css/monitor.css') }}">
     <link rel="stylesheet" href="{{ url_for('static', path='css/admin.css') }}?v=24">
+    {# Ten sam plik, co w panelu administratora: oba ekrany stoją na tych samych
+       klasach (.admin-layout / .admin-sidebar / .admin-content). Wyłącznie dla
+       ekranów do 760 px — tablet i komputer nie biorą stąd nic. #}
+    <link rel="stylesheet" href="{{ url_for('static', path='css/admin_mobile.css') }}?v=1">
 {% endblock %}
 
 {% block content %}
@@ -24,4 +28,6 @@
         {% block manager_content %}{% endblock %}
     </main>
 </div>
+
+<script src="{{ url_for('static', path='js/admin/mobile.js') }}?v=1"></script>
 {% endblock %}
