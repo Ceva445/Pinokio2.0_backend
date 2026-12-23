@@ -91,6 +91,7 @@ async def create_employee(
             company=payload["company"].strip(),
             rfid=payload["rfid"].strip(),
             wms_login=payload.get("wms_login", "").strip(),
+            is_supervisor=bool(payload.get("is_supervisor", False)),
             site_id=await resolve_site_id(db, payload)
         )
 
@@ -198,7 +199,8 @@ async def update_employee(
             payload["site_id"] = await resolve_site_id(db, payload)
 
         do_unexpire = False
-        for field in ["wms_login", "first_name", "last_name", "company", "rfid", "expired", "site_id"]:
+        for field in ["wms_login", "first_name", "last_name", "company", "rfid",
+                      "expired", "is_supervisor", "site_id"]:
             if field in payload:
                 value = payload[field]
 

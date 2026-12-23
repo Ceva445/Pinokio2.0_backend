@@ -473,3 +473,83 @@ async def test_liczba_ruchow_w_pliku_zostaje_bez_zmian(db_session):
 
     assert raport["totals"]["rows_total"] == 3
     assert raport["totals"]["logins_in_window"] == 1
+
+
+# ===============================================================
+# ZNACZNIK "KIEROWNIK" NA SAMYM PRACOWNIKU
+# ===============================================================
+# Rola w Pinokio nie wystarczała: brygadzista pracuje na wirtualnym skanerze,
+# a konta u nas mieć nie musi. Dlatego pracownik ma własny znacznik.
+
+
+async def test_znacznik_na_pracowniku_wyrzuca_go_z_raportu(db_session):
+    """Bez konta w Pinokio — sam znacznik przy pracowniku."""
+    db_session.add(EmployeeDB(wms_login="C-BRYGADZISTA", first_name="Bogdan",
+                              last_name="Brygada", company="Ceva", rfid="r-b",
+                              is_supervisor=True))
+    await db_session.commit()
+
+    raport = await zbierz(
+        db_session, parse_wms(_plik([_wiersz("C-BRYGADZISTA")])), exclude_managers=True
+    )
+
+    assert raport["not_registered"] == []
+    assert raport["totals"]["managers_skipped"] == 1
+
+
+async def test_znacznik_bez_flagi_niczego_nie_zmienia(db_session):
+    """Znacznik sam z siebie nic nie ukrywa — decyduje przełącznik w raporcie."""
+    db_session.add(EmployeeDB(wms_login="C-BRYGADZISTA", first_name="Bogdan",
+                              last_name="Brygada", company="Ceva", rfid="r-b",
+                              is_supervisor=True))
+    await db_session.commit()
+
+    raport = await zbierz(db_session, parse_wms(_plik([_wiersz("C-BRYGADZISTA")])))
+
+    assert [w["login"] for w in raport["not_registered"]] == ["C-BRYGADZISTA"]
+    assert raport["totals"]["managers_skipped"] == 0
+
+
+async def test_pracownik_bez_znacznika_zostaje(db_session):
+    """Odsiewamy oznaczonych, a nie wszystkich z tej samej firmy."""
+    db_session.add(EmployeeDB(wms_login="C-BRYGADZISTA", first_name="Bogdan",
+                              last_name="Brygada", company="Ceva", rfid="r-b",
+                              is_supervisor=True))
+    db_session.add(EmployeeDB(wms_login="C-PRACOWNIK", first_name="Paweł",
+                              last_name="Pracownik", company="Ceva", rfid="r-p"))
+    await db_session.commit()
+
+    plik = _plik([_wiersz("C-BRYGADZISTA"), _wiersz("C-PRACOWNIK")])
+    raport = await zbierz(db_session, parse_wms(plik), exclude_managers=True)
+
+    assert [w["login"] for w in raport["not_registered"]] == ["C-PRACOWNIK"]
+    assert raport["totals"]["managers_skipped"] == 1
+
+
+async def test_znacznik_i_konto_kierownika_licza_sie_raz(db_session):
+    """Ta sama osoba oznaczona w obu miejscach to jeden pominięty login."""
+    db_session.add(EmployeeDB(wms_login="C-KIEROWNIK", first_name="Kazimierz",
+                              last_name="Kierownik", company="Ceva", rfid="r-k",
+                              is_supervisor=True))
+    await _kierownik(db_session, "C-KIEROWNIK")
+
+    raport = await zbierz(
+        db_session, parse_wms(_plik([_wiersz("C-KIEROWNIK")])), exclude_managers=True
+    )
+
+    assert raport["totals"]["managers_skipped"] == 1
+
+
+async def test_znacznik_dziala_bez_wzgledu_na_wielkosc_liter(db_session):
+    """W pliku z WMS login bywa pisany inaczej niż w bazie pracowników."""
+    db_session.add(EmployeeDB(wms_login="c-brygadzista", first_name="Bogdan",
+                              last_name="Brygada", company="Ceva", rfid="r-b",
+                              is_supervisor=True))
+    await db_session.commit()
+
+    raport = await zbierz(
+        db_session, parse_wms(_plik([_wiersz("C-BRYGADZISTA")])), exclude_managers=True
+    )
+
+    assert raport["totals"]["managers_skipped"] == 1
+    assert raport["not_registered"] == []

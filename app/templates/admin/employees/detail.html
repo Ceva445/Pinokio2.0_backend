@@ -18,6 +18,18 @@
     </div>
 
     <div class="form-group">
+        <label>Kierownik — pomijany w raporcie WMS</label>
+        <input type="checkbox" name="is_supervisor">
+        <small class="drill-muted">
+            Zaznaczony: ta osoba kieruje pracą i swojego skanera nie pobiera —
+            w WMS rusza się na wirtualnym skanerze. Raport "Praca w WMS bez
+            pobranego sprzętu" pomija ją, kiedy zaznaczysz tam "Pomiń
+            kierowników". Znacznik niczego nie blokuje i nie daje żadnych
+            uprawnień w Pinokio — to osobna rzecz od konta kierownika.
+        </small>
+    </div>
+
+    <div class="form-group">
         <label>Expired — blokada rejestracji</label>
         <input type="checkbox" name="expired">
         <small class="drill-muted">

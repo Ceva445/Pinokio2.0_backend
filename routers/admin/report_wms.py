@@ -268,21 +268,30 @@ def mial_sprzet(okresy: list[tuple[datetime, datetime]], moment: datetime) -> bo
     return any(od <= moment <= do for od, do in okresy)
 
 
-async def manager_logins(db: AsyncSession) -> set[str]:
-    """Loginy kont kierowników w Pinokio.
+async def supervisor_logins(db: AsyncSession) -> set[str]:
+    """Loginy ludzi, którzy kierują pracą — i dlatego skanera nie pobierają.
 
-    Kierownik pracuje w WMS tak samo jak reszta, ale skanera dla siebie nie
-    pobiera — wydaje go innym. Dlatego w tym raporcie zawsze siedział na
-    górze listy "pracowali bez sprzętu", choć nie ma tam nic do wyjaśniania.
+    Kierownik pracuje w WMS tak samo jak reszta, ale sprzętu dla siebie nie
+    bierze: wydaje go innym, a swoje ruchy robi na wirtualnym skanerze.
+    Dlatego w tym raporcie zawsze siedział na górze listy "pracowali bez
+    sprzętu", choć nie ma tam nic do wyjaśniania.
 
-    Bierzemy wszystkie konta z rolą kierownika, także wyłączone: rola mówi,
-    czym człowiek zajmował się przy tej pracy, a nie czy dziś może się
-    zalogować.
+    Zbieramy z dwóch miejsc, bo "kierownik" to nie to samo co "konto
+    kierownika w Pinokio":
+
+    * konta z rolą kierownika — także wyłączone: rola mówi, czym człowiek
+      zajmował się przy tej pracy, a nie czy dziś może się zalogować;
+    * pracownicy ze znacznikiem "kierownik" — brygadzista pracujący na
+      wirtualnym skanerze konta u nas mieć nie musi, a i tak nie ma po nim
+      czego szukać w tym raporcie.
     """
-    logins = (await db.execute(
+    konta = (await db.execute(
         select(UserDB.username).where(UserDB.role == UserRole.manager)
     )).scalars().all()
-    return {login.upper() for login in logins if login}
+    pracownicy = (await db.execute(
+        select(EmployeeDB.wms_login).where(EmployeeDB.is_supervisor.is_(True))
+    )).scalars().all()
+    return {login.upper() for login in [*konta, *pracownicy] if login}
 
 
 async def zbierz(
@@ -295,7 +304,7 @@ async def zbierz(
     # kierownicy wpadliby i do "bez sprzętu", i do "nieznanych loginów".
     managers_skipped = 0
     if exclude_managers:
-        managers = await manager_logins(db)
+        managers = await supervisor_logins(db)
         before_count = len(po_loginie)
         po_loginie = {
             login: login_moves

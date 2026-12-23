@@ -539,6 +539,7 @@ async function loadEmployees() {
                 <td>${e.company}</td>
                 <td>${e.rfid ?? "— bez karty"}</td>
                 <td>${siteNames.get(e.site_id) ?? ""}</td>
+                <td>${e.is_supervisor ? "✅" : ""}</td>
                 <td>${e.expired ? "✅" : ""}</td>
                 <td><a href="/admin/employees/${e.id}">✏️</a></td>
             `;
@@ -566,6 +567,7 @@ async function loadEmployeeDetail(employeeId) {
         form.company.value = employee.company ?? "";
         form.rfid.value = employee.rfid ?? "";
         form.expired.checked = employee.expired ?? false;
+        form.is_supervisor.checked = employee.is_supervisor ?? false;
         await loadSiteOptionsById("employeeSiteSelect", employee.site_id ?? null);
     } catch (err) {
         showError("Nie udało się załadować pracownika: " + err.message);
@@ -584,6 +586,7 @@ async function loadEmployeeDetail(employeeId) {
                     company: form.company.value,
                     rfid: form.rfid.value,
                     expired: form.expired.checked,
+                    is_supervisor: form.is_supervisor.checked,
                     site_id: form.site_id.value ? parseInt(form.site_id.value) : null
                 })
             });
@@ -633,6 +636,7 @@ document.addEventListener("DOMContentLoaded", () => {
                     last_name: form.last_name.value,
                     company: form.company.value,
                     rfid: form.rfid.value,
+                    is_supervisor: form.is_supervisor.checked,
                     site_id: form.site_id.value ? parseInt(form.site_id.value) : null
                 })
             });

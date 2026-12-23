@@ -14,6 +14,11 @@ class EmployeeDB(Base):
     company: Mapped[str]
     wms_login: Mapped[str] = mapped_column(unique=True, index=True, nullable=True)
     expired: Mapped[bool] = mapped_column(default=False)
+    # Чи є людина керівником на майданчику. Не те саме, що роль manager
+    # у Pinokio: бригадир працює у WMS під віртуальним сканером і свого
+    # скана не бере, але облікового запису в нас може й не мати. Прапорець
+    # ставить адміністратор, і за ним звіт WMS прибирає таких людей.
+    is_supervisor: Mapped[bool] = mapped_column(default=False)
     # Майданчик, до якого приписаний працівник (довідник sites)
     site_id: Mapped[int | None] = mapped_column(
         ForeignKey("sites.id"), nullable=True
