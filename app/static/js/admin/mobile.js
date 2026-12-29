@@ -80,6 +80,14 @@
         przycisk.type = "button";
         przycisk.className = "admin-menu-toggle";
         przycisk.innerHTML = "<span>☰</span><span>Menu</span>";
+
+        // Domyślnie schowany atrybutem, a nie tylko arkuszem: gdyby
+        // admin_mobile.css kiedyś nie doszedł, przeglądarka i tak go nie
+        // pokaże. Bez tego na komputerze stawał przy lewej krawędzi jako
+        // nieostylowany biały pasek. Na telefonie odsłania go reguła
+        // `display: flex` z media query, która bije atrybut.
+        przycisk.hidden = true;
+
         layout.insertBefore(przycisk, sidebar);
 
         const zaslona = document.createElement("div");

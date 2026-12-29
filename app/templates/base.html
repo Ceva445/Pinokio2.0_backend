@@ -5,6 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% if instance_label %}[{{ instance_label }}] {% endif %}{% block title %}ESP32 Live Monitor{% endblock %}</title>
     {% block styles %}{% endblock %}
+    {# Poza blokiem celowo: strony, które nadpisują `styles` bez `super()`
+       (konfiguracja, firmware), gubiły ten arkusz, a skrypt i tak dokładał
+       przycisk szuflady — i na komputerze stał nieostylowany biały pasek
+       przy lewej krawędzi. Tu nikt go już nie zgubi.
+
+       Adres wpisany wprost, bez `url_for`: ten szablon renderuje się też poza
+       zapytaniem (tak robi test paska instancji), a `url_for` potrzebuje
+       `request`. Statyka i tak siedzi pod /static. #}
+    <link rel="stylesheet" href="/static/css/admin_mobile.css?v=2">
     {% if instance_label %}
     {# Pasek instancji testowej. Styl siedzi tutaj, a nie w admin.css, bo
        ekran logowania i monitor tamtego arkusza nie wczytują — a to wlasnie

@@ -29,6 +29,8 @@
     /* ---------- Menu jako szuflada ----------
        Wcześniej pod 1024 px menu rozkładało się na całą szerokość NAD treścią
        i trzeba było przewinąć kilkanaście pozycji, żeby zobaczyć cokolwiek. */
+    /* `display` bije atrybut `hidden`, którym skrypt chowa przycisk na starcie. */
+    .admin-menu-toggle[hidden],
     .admin-menu-toggle {
         display: flex;
         align-items: center;
