@@ -1,6 +1,6 @@
 """Add settings for the daily WMS report mail
 
-Revision ID: b3d5f7a9c1e2
+Revision ID: c1f3a5b7d9e2
 Revises: a2c4e6f8b1d3
 Create Date: 2026-12-29 16:00:00.000000
 
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 
 
 # revision identifiers, used by Alembic.
-revision: str = 'b3d5f7a9c1e2'
+revision: str = 'c1f3a5b7d9e2'
 down_revision: Union[str, Sequence[str], None] = 'a2c4e6f8b1d3'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
