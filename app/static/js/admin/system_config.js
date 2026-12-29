@@ -62,6 +62,17 @@ function fillForm(config) {
     renderEmailTimes('emailTimesContainer', config.email_send_times || '');
     renderEmailTimes('emailTimesContainerSat', config.email_send_times_saturday || '');
     renderEmailTimes('emailTimesContainerSun', config.email_send_times_sunday || '');
+
+    // Codzienny raport WMS
+    const wmsEnabled = document.getElementById('wmsReportEnabled');
+    if (wmsEnabled) {
+        wmsEnabled.checked = config.wms_report_enabled !== false;
+    }
+    const wmsGroup = document.getElementById('wmsReportGroup');
+    if (wmsGroup) {
+        wmsGroup.value = config.wms_report_group || 'IT';
+    }
+    renderEmailTimes('wmsReportTimesContainer', config.wms_report_times || '');
 }
 
 // Відрендерити рядки годин з рядка "HH:MM,HH:MM" у заданий контейнер
@@ -144,6 +155,10 @@ document.getElementById('configForm').addEventListener('submit', async (e) => {
     updates['email_send_times'] = collectTimes('emailTimesContainer');
     updates['email_send_times_saturday'] = collectTimes('emailTimesContainerSat');
     updates['email_send_times_sunday'] = collectTimes('emailTimesContainerSun');
+
+    updates['wms_report_enabled'] = document.getElementById('wmsReportEnabled').checked;
+    updates['wms_report_times'] = collectTimes('wmsReportTimesContainer');
+    updates['wms_report_group'] = document.getElementById('wmsReportGroup').value.trim();
     
     try {
         const response = await fetch('/admin/api/system-config', {
@@ -179,6 +194,45 @@ document.getElementById('resetBtn').addEventListener('click', () => {
 document.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-add-time]');
     if (btn) addEmailTimeRow(btn.getAttribute('data-add-time'), '');
+});
+
+// Ręczne uruchomienie dziennej wysyłki — to samo, co robi harmonogram.
+// Bez tego sprawdzenie zmiany w odbiorcach znaczyłoby czekanie do jutra.
+document.addEventListener('click', async (e) => {
+    if (e.target.id !== 'wmsReportSendNow') return;
+
+    const button = e.target;
+    const wynik = document.getElementById('wmsReportSendResult');
+    button.disabled = true;
+    wynik.textContent = 'Czytam arkusz i wysyłam…';
+    wynik.className = 'status-message';
+
+    try {
+        const response = await fetch('/admin/api/reports/wms/send-mail', {
+            method: 'POST',
+            credentials: 'include',
+        });
+        const data = await response.json();
+
+        if (!response.ok) {
+            throw new Error(data.detail || `HTTP ${response.status}`);
+        }
+
+        if (data.status === 'sent') {
+            wynik.textContent =
+                `✅ Wysłano do ${data.recipients} adres(ów) z grupy ${data.group}. ` +
+                `Osób bez sprzętu: ${data.without_equipment}. Plik: ${data.file}`;
+            wynik.className = 'status-message success';
+        } else {
+            wynik.textContent = `ℹ Nie wysłano: ${data.reason}`;
+            wynik.className = 'status-message';
+        }
+    } catch (error) {
+        wynik.textContent = '❌ Błąd: ' + error.message;
+        wynik.className = 'status-message error';
+    } finally {
+        button.disabled = false;
+    }
 });
 
 // Загрузити конфіг при завантаженні сторінки

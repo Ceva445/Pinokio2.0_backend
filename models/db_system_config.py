@@ -45,6 +45,16 @@ class SystemConfigDB(Base):
     # 0 = вимкнено. Бездіяльність = на пристрої ніхто нічого не сканує.
     manager_idle_logout_minutes: Mapped[int] = mapped_column(Integer, default=15)
 
+    # --- Щоденний лист зі звітом «Praca w WMS bez pobranego sprzętu» ---
+    # Дані приходять з Google-таблиці, яку наповнює запит до BigQuery.
+    wms_report_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    # Час(и) відправки в будні, HH:MM через кому (Europe/Warsaw). Таблиця
+    # оновлюється о 9:00, тож беремо з запасом.
+    wms_report_times: Mapped[str] = mapped_column(String, default="10:05")
+    # Кому слати: назва групи з `department_managers` ("IT", "STOCK", ...)
+    # або "*" — усім керівникам відділів. Поки перевіряємо, стоїть IT.
+    wms_report_group: Mapped[str] = mapped_column(String, default="IT")
+
     def to_dict(self):
         """Конвертувати в словник"""
         return {
@@ -58,6 +68,9 @@ class SystemConfigDB(Base):
             "allow_registration_without_login": self.allow_registration_without_login,
             "updated_at": self.updated_at.isoformat() if self.updated_at else None,
             "temporary_card_duration_hours": self.temporary_card_duration_hours,
+            "wms_report_enabled": self.wms_report_enabled,
+            "wms_report_times": self.wms_report_times,
+            "wms_report_group": self.wms_report_group,
             "borrowed_card_duration_hours": self.borrowed_card_duration_hours,
             "email_notifications_enabled": self.email_notifications_enabled,
             "email_send_times": self.email_send_times,

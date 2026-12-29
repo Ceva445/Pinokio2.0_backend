@@ -30,6 +30,9 @@ class ConfigUpdateRequest(BaseModel):
     email_send_times_saturday: Optional[str] = None
     email_send_times_sunday: Optional[str] = None
     manager_idle_logout_minutes: Optional[int] = None
+    wms_report_enabled: Optional[bool] = None
+    wms_report_times: Optional[str] = None
+    wms_report_group: Optional[str] = None
 
     class Config:
         json_schema_extra = {
@@ -101,7 +104,8 @@ async def update_config(
 
         # Валідація розкладів email (будні/субота/неділя): "HH:MM,HH:MM..."
         # Порожній рядок дозволено = того дня не слати. Нормалізуємо (унікальні, сортовані).
-        for _field in ("email_send_times", "email_send_times_saturday", "email_send_times_sunday"):
+        for _field in ("email_send_times", "email_send_times_saturday",
+                       "email_send_times_sunday", "wms_report_times"):
             if _field in updates:
                 times = []
                 for part in str(updates[_field] or "").split(","):
@@ -117,6 +121,17 @@ async def update_config(
                     except Exception:
                         raise ValueError(f"Nieprawidłowy czas: '{part}' (oczekiwano HH:MM)")
                 updates[_field] = ",".join(sorted(set(times)))
+
+        # Grupa odbiorców raportu: nazwa działu albo "*" (wszyscy kierownicy).
+        # Pusto znaczyłoby „nikt", a to samo daje wyłączenie raportu — więc
+        # pustej nie przyjmujemy, żeby nie było cichego milczenia.
+        if "wms_report_group" in updates:
+            grupa = str(updates["wms_report_group"] or "").strip()
+            if not grupa:
+                raise ValueError(
+                    "Podaj dział odbiorców albo * — pusta wartość nic nie wysyła"
+                )
+            updates["wms_report_group"] = grupa
 
         updated_config = await config_manager.update_config(db, updates)
         

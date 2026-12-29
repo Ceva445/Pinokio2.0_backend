@@ -519,6 +519,54 @@ async def wms_report_latest_xlsx(
     )
 
 
+@router.post("/wms/from-sheet")
+async def wms_report_from_sheet(
+    exclude_managers: bool = False,
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_admin),
+):
+    """Przeczytać arkusz Google teraz i pokazać wynik.
+
+    Harmonogram robi to raz dziennie przed wysyłką listu, ale ekran ma dawać
+    aktualny obraz na żądanie — inaczej do rana widać dane sprzed doby.
+    Paczkę zapisujemy tak samo jak przy imporcie ze skryptu, więc po odświeżeniu
+    strony wynik nie znika.
+    """
+    from services.wms_report_mail import zapisz_z_arkusza
+
+    try:
+        paczka = await zapisz_z_arkusza(db)
+    except ValueError as blad:
+        raise HTTPException(400, str(blad))
+
+    raport = await zbierz(
+        db, _ruchy_z_paczki(paczka), exclude_managers=exclude_managers
+    )
+    raport["import"] = {
+        "received_at": _lokalnie(_aware(paczka.received_at)),
+        "source": paczka.source,
+        "origin": paczka.origin,
+    }
+    return raport
+
+
+@router.post("/wms/send-mail")
+async def wms_report_send_mail(
+    db: AsyncSession = Depends(get_db),
+    user=Depends(require_admin),
+):
+    """Ręczne uruchomienie dziennej wysyłki — to samo, co robi harmonogram.
+
+    Bez tego sprawdzenie zmiany w treści albo w liście odbiorców znaczyłoby
+    czekanie do jutra rana.
+    """
+    from managers.config_manager import config_manager
+    from services.wms_report_mail import wyslij_raport
+
+    config = await config_manager.get_config(db)
+    return await wyslij_raport(db, config)
+
+
 @router.post("/wms")
 async def wms_report(
     file: UploadFile = File(...),

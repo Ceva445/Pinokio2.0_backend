@@ -6,6 +6,7 @@ import asyncio
 import os
 import smtplib
 import logging
+from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from html import escape
@@ -54,8 +55,11 @@ def unikalne_adresy(adresy) -> list[str]:
 
 
 def send_email_sync(to_email: str | list[str], subject: str, message: str,
-                    html: str | None = None):
+                    html: str | None = None,
+                    attachments: list[tuple[str, bytes]] | None = None):
     """Синхронна відправка одного листа (викликати через asyncio.to_thread).
+
+    `attachments` to pary (nazwa pliku, bajty) — np. gotowy XLSX z raportem.
 
     Odbiorców może być wielu — wtedy idzie jeden list z nimi wszystkimi w polu
     „Do", a nie kopia dla każdego. Gmail liczy dzienny limit po wiadomościach,
@@ -71,12 +75,24 @@ def send_email_sync(to_email: str | list[str], subject: str, message: str,
         raise ValueError("Brak odbiorców listu")
 
     if html:
-        msg = MIMEMultipart("alternative")
-        msg.attach(MIMEText(message, "plain", "utf-8"))
+        tresc = MIMEMultipart("alternative")
+        tresc.attach(MIMEText(message, "plain", "utf-8"))
         # Kolejność ma znaczenie: klient bierze ostatnią część, którą umie.
-        msg.attach(MIMEText(html, "html", "utf-8"))
+        tresc.attach(MIMEText(html, "html", "utf-8"))
     else:
-        msg = MIMEText(message, "plain", "utf-8")
+        tresc = MIMEText(message, "plain", "utf-8")
+
+    if attachments:
+        # Załącznik musi stać obok treści, a nie zamiast niej: stąd osobna
+        # koperta "mixed", w której pierwsza część to cały list, a dalej pliki.
+        msg = MIMEMultipart("mixed")
+        msg.attach(tresc)
+        for nazwa, bajty in attachments:
+            czesc = MIMEApplication(bajty)
+            czesc.add_header("Content-Disposition", "attachment", filename=nazwa)
+            msg.attach(czesc)
+    else:
+        msg = tresc
 
     msg["Subject"] = subject
     msg["From"] = SMTP_FROM

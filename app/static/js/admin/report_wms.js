@@ -109,10 +109,13 @@ function wmsWierszNieznany(w) {
 function wmsRysuj(raport) {
     const t = raport.totals;
 
-    const skad = raport.import
-        ? `Import ze skryptu ${raport.import.received_at}` +
-          `${raport.import.origin ? " (" + raport.import.origin + ")" : ""}`
-        : "Plik wgrany ręcznie";
+    let skad = "Plik wgrany ręcznie";
+    if (raport.import && raport.import.source === "sheet") {
+        skad = `Dane z arkusza Google ${raport.import.received_at}`;
+    } else if (raport.import) {
+        skad = `Import ze skryptu ${raport.import.received_at}` +
+            `${raport.import.origin ? " (" + raport.import.origin + ")" : ""}`;
+    }
     // Bez tej informacji nie widać, czy przełącznik w ogóle zadziałał: liczby
     // po prostu robią się mniejsze i nie wiadomo, kogo zabrakło.
     let skippedNote = "";
@@ -153,6 +156,37 @@ function wmsRysuj(raport) {
 }
 
 /* Ostatnia paczka przysłana przez skrypt — to jest zwykłe wejście na ekran. */
+/* Świeże dane z arkusza Google — tego samego, z którego idzie codzienny list.
+   Arkusz wypełnia zapytanie do BigQuery, więc ekran pokazuje dokładnie to, co
+   zobaczą kierownicy w załączniku. */
+async function wmsZArkusza() {
+    const przycisk = $w("wmsFromSheet");
+    przycisk.disabled = true;
+    wmsKomunikat("Czytam arkusz Google…");
+
+    try {
+        const odpowiedz = await fetch(
+            wmsUrlWithFlags("/admin/api/reports/wms/from-sheet"),
+            {
+                method: "POST",
+                credentials: "include",
+                headers: { "X-Requested-With": "XMLHttpRequest" }
+            }
+        );
+        const tresc = await odpowiedz.json();
+        if (!odpowiedz.ok) throw new Error(tresc.detail ?? odpowiedz.statusText);
+
+        wmsRaport = tresc;
+        wmsKomunikat("");
+        wmsRysuj(tresc);
+        $w("wmsDownload").disabled = false;
+    } catch (err) {
+        wmsKomunikat(err.message, true);
+    } finally {
+        przycisk.disabled = false;
+    }
+}
+
 async function wmsOstatni(cicho = false) {
     $w("wmsRefresh").disabled = true;
     if (!cicho) wmsKomunikat("Pobieram ostatni import…");
@@ -250,6 +284,7 @@ async function wmsPobierz() {
 document.addEventListener("DOMContentLoaded", () => {
     if (!$w("wmsRun")) return;
 
+    $w("wmsFromSheet").addEventListener("click", wmsZArkusza);
     $w("wmsRefresh").addEventListener("click", () => wmsOstatni());
     $w("wmsRun").addEventListener("click", wmsAnalizuj);
     $w("wmsDownload").addEventListener("click", wmsPobierz);
@@ -264,7 +299,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const toggle = $w("wmsExcludeManagers");
     if (toggle) {
-        toggle.checked = localStorage.getItem(WMS_KEY_SKIP_MANAGERS) === "1";
+        // Domyślnie włączony: codzienny list liczy raport właśnie tak, a ekran
+        // ma pokazywać to samo, co dostają kierownicy w załączniku.
+        const zapamietany = localStorage.getItem(WMS_KEY_SKIP_MANAGERS);
+        toggle.checked = zapamietany === null ? true : zapamietany === "1";
 
         // Przestawienie liczy raport od nowa: wgrany plik idzie na serwer
         // drugi raz, a dane ze skryptu i tak tam leżą. Dzięki temu ekran nigdy
@@ -274,6 +312,8 @@ document.addEventListener("DOMContentLoaded", () => {
                 WMS_KEY_SKIP_MANAGERS, toggle.checked ? "1" : "0"
             );
             if (wmsRaport && wmsRaport.import) {
+                // Paczka już leży w bazie — liczymy ją od nowa, bez drugiego
+                // czytania arkusza.
                 wmsOstatni();
             } else if ($w("wmsFile").files[0]) {
                 wmsAnalizuj();

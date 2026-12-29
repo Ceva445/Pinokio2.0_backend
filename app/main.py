@@ -125,10 +125,11 @@ async def lifespan(app: FastAPI):
     employee_expiration_task = asyncio.create_task(do_employee_expired_if_needed())
     email_scheduler_task = asyncio.create_task(email_notification_scheduler())
     idle_logout_task = asyncio.create_task(manager_idle_logout_watchdog())
+    wms_report_task = asyncio.create_task(wms_report_scheduler())
 
     yield
 
-    _bg_tasks = [cleanup_task, auth_cleanup_task, registration_cleanup_task, employee_expiration_task, email_scheduler_task, idle_logout_task]
+    _bg_tasks = [cleanup_task, auth_cleanup_task, registration_cleanup_task, employee_expiration_task, email_scheduler_task, idle_logout_task, wms_report_task]
     for task in _bg_tasks:
         task.cancel()
 
@@ -367,6 +368,58 @@ async def email_notification_scheduler():
             await asyncio.sleep(20)
         except Exception as exc:
             logger.error("Error in email notification scheduler: %s", exc)
+            await asyncio.sleep(30)
+
+
+async def wms_report_scheduler():
+    """Щоденний лист зі звітом «Praca w WMS bez pobranego sprzętu».
+
+    Тільки в будні: у вихідні в магазині нікого немає, а порожній лист учить
+    людей не відкривати листи взагалі. Години беремо з конфігурації
+    (`wms_report_times`), бо таблиця з даними оновлюється о 9:00 і цей час
+    може зміститися без нашої участі.
+    """
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+    from db.session import engine
+
+    tz = ZoneInfo("Europe/Warsaw")
+    async_session_factory = async_sessionmaker(
+        engine, class_=AsyncSession, expire_on_commit=False
+    )
+    last_fired = None
+
+    logger.info("WMS report scheduler started")
+
+    while True:
+        try:
+            now = datetime.now(tz)
+            hhmm = now.strftime("%H:%M")
+            minute_key = now.strftime("%Y-%m-%d %H:%M")
+
+            # Mon=0 ... Fri=4; субота й неділя пропускаються.
+            if minute_key != last_fired and now.weekday() < 5:
+                async with async_session_factory() as db:
+                    config = await config_manager.get_config(db)
+                    times = [
+                        t.strip()
+                        for t in str(config.get("wms_report_times") or "").split(",")
+                        if t.strip()
+                    ]
+
+                    if config.get("wms_report_enabled", True) and hhmm in times:
+                        last_fired = minute_key
+                        from services.wms_report_mail import wyslij_raport
+
+                        wynik = await wyslij_raport(db, config)
+                        logger.info(
+                            "WMS report mail fired at %s (Warsaw): %s", hhmm, wynik
+                        )
+
+            await asyncio.sleep(20)
+        except Exception as exc:
+            logger.error("Error in WMS report scheduler: %s", exc)
             await asyncio.sleep(30)
 
 

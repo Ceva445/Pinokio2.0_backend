@@ -224,6 +224,51 @@
                 </div>
             </fieldset>
 
+            <fieldset class="config-fieldset">
+                <legend>📊 Raport „Praca w WMS bez sprzętu" (codzienny list)</legend>
+
+                <div class="form-group checkbox-group">
+                    <label for="wmsReportEnabled">
+                        <input
+                            type="checkbox"
+                            id="wmsReportEnabled"
+                            name="wms_report_enabled"
+                            class="config-checkbox"
+                        >
+                        Wysyłaj raport codziennie
+                    </label>
+                    <small>
+                        Tylko w dni robocze. Dane czytamy z arkusza Google, który
+                        wypełnia się o 9:00 — stąd późniejsza godzina wysyłki.
+                        Pusty raport nie idzie wcale.
+                    </small>
+                </div>
+
+                <div class="form-group">
+                    <label>Godziny wysyłki (czas warszawski)</label>
+                    <div id="wmsReportTimesContainer" style="margin-top:6px"></div>
+                    <button type="button" class="btn" data-add-time="wmsReportTimesContainer" style="margin-top:4px">＋ Dodaj</button>
+                </div>
+
+                <div class="form-group">
+                    <label for="wmsReportGroup">Odbiorcy</label>
+                    <input type="text" id="wmsReportGroup" name="wms_report_group">
+                    <small>
+                        Nazwa działu z „Kierownicy działów" (np. <code>IT</code>)
+                        albo <code>*</code> — wtedy list idzie do wszystkich
+                        kierowników działów.
+                    </small>
+                </div>
+
+                <div class="form-group">
+                    <button type="button" id="wmsReportSendNow" class="btn">
+                        ✉ Wyślij teraz (test)
+                    </button>
+                    <small>Robi dokładnie to, co harmonogram: czyta arkusz i wysyła.</small>
+                    <div id="wmsReportSendResult" class="status-message"></div>
+                </div>
+            </fieldset>
+
             <div class="form-actions">
                 <button type="submit" class="btn btn-primary">💾 Zapisz zmiany</button>
                 <button type="button" id="resetBtn" class="btn">↺ Resetuj formę</button>

@@ -9,8 +9,10 @@
 
 <div class="tx-filters">
     <div class="usage-actions">
-        <button type="button" id="wmsRefresh" class="btn btn-primary">
-            Odśwież z ostatniego importu</button>
+        <button type="button" id="wmsFromSheet" class="btn btn-primary">
+            Pobierz świeże dane</button>
+        <button type="button" id="wmsRefresh" class="btn">
+            Pokaż ostatni import</button>
         <button type="button" id="wmsDownload" class="btn" disabled>⬇ Pobierz XLSX</button>
     </div>
 
@@ -55,4 +57,4 @@
     </div>
 </div>
 
-<script src="{{ url_for('static', path='js/admin/report_wms.js') }}?v=8"></script>
+<script src="{{ url_for('static', path='js/admin/report_wms.js') }}?v=9"></script>
