@@ -96,12 +96,11 @@ def tresc_listu(raport: dict) -> tuple[str, str]:
     ile = totals.get("not_registered", 0)
 
     linie = [
-        f"Osoby, które pracowały w WMS bez pobranego sprzętu: {ile}.",
         f"Okres: {raport.get('from', '?')} – {raport.get('to', '?')} "
         f"({raport.get('hours', '?')} h).",
+        f"Osoby, które pracowały w WMS bez pobranego sprzętu: {ile}.",
         f"Nieznane loginy: {totals.get('unknown', 0)}.",
-        "",
-        "Szczegóły w załączonym pliku. Kierownicy są pominięci.",
+        "Szczegóły w załączonym pliku",
     ]
     tekst = "\n".join(linie)
     html = "<br>".join(linie)
